@@ -633,6 +633,98 @@ test('manual gate：未授权会话的 bash 审批被 deny（fail closed）', as
 })
 
 // ---------------------------------------------------------------------------
+// 授权硬边界（tools/pre-execute 最前面）：未授权会话执行不了任何工具
+// ---------------------------------------------------------------------------
+
+/** 最小 waterfall 宿主：只捕获 `tools/pre-execute` 监听器（与 test/approval.test.ts 同款）。 */
+class FakeWaterfall implements ApprovalHarness {
+    listeners = new Map<string, (payload: any, next: () => any) => any>()
+    on(event: string, listener: (payload: any, next: () => any) => any): void {
+        this.listeners.set(event, listener)
+    }
+}
+
+function makeGateDeps(over: Partial<ApprovalDeps> = {}) {
+    const asked: string[] = []
+    const refusals: Array<{ reason: string; subject?: string }> = []
+    const deps: ApprovalDeps = {
+        log: () => undefined,
+        readMode: () => 'manual',
+        readAllowlist: () => [],
+        addAllowlist: () => true,
+        isOriginated: () => true,
+        authorizationOf: () => false,
+        onRefused: (_agent, reason, subject) => void refusals.push({ reason, ...(subject === undefined ? {} : { subject }) }),
+        askCard: async (_agent, cmd) => {
+            asked.push(cmd)
+            return { decision: 'allow', always: false }
+        },
+        ...over,
+    }
+    return { deps, asked, refusals }
+}
+
+/** 注册闸门并取出 `tools/pre-execute` 监听器。 */
+function gateOf(deps: ApprovalDeps): (payload: unknown, next: () => unknown) => unknown {
+    const harness = new FakeWaterfall()
+    setupAuthorization(harness, deps)
+    return harness.listeners.get('tools/pre-execute')!
+}
+
+test('授权硬边界：未授权会话连 allowlist 里的命令也 deny（不发卡、台账 unauthorized-chat）', async () => {
+    const { deps, asked, refusals } = makeGateDeps({ readAllowlist: () => ['git status'] })
+    const out = (await gateOf(deps)(
+        { name: 'bash', agent: { id: 'a1' }, arguments: { command: 'git status' } },
+        () => 'next'
+    )) as { kind: string; reason?: string }
+    assert.equal(out.kind, 'deny', 'allowlist 命中同样被拒绝')
+    assert.equal(asked.length, 0, '不弹审批卡（未授权会话没有可回答的人）')
+    assert.deepEqual(refusals, [{ reason: 'unauthorized-chat', subject: 'bash' }], '台账记 unauthorized-chat')
+})
+
+test('授权硬边界：授权会话的 allowlist 命令照常 allow（manual 既有行为不变）', async () => {
+    const { deps, asked } = makeGateDeps({ readAllowlist: () => ['git status'], authorizationOf: () => true })
+    const out = await gateOf(deps)(
+        { name: 'bash', agent: { id: 'a1' }, arguments: { command: 'git status' } },
+        () => 'next'
+    )
+    assert.deepEqual(out, { kind: 'allow' }, '授权会话 allowlist 命中直接放行')
+    assert.equal(asked.length, 0, 'allowlist 命中不弹卡')
+})
+
+test('授权硬边界：auto 模式的未授权会话同样 deny（auto 不绕过）', async () => {
+    const { deps, asked } = makeGateDeps({ readMode: () => 'auto', readAllowlist: () => ['git status'] })
+    const out = (await gateOf(deps)(
+        { name: 'bash', agent: { id: 'a1' }, arguments: { command: 'git status' } },
+        () => 'next'
+    )) as { kind: string }
+    assert.equal(out.kind, 'deny')
+    assert.equal(asked.length, 0)
+})
+
+test('授权硬边界：未授权会话的非 bash 工具（write）同样 deny', async () => {
+    const { deps, asked, refusals } = makeGateDeps({ readAllowlist: () => ['git status'] })
+    const out = (await gateOf(deps)(
+        { name: 'write', agent: { id: 'a1' }, arguments: { file_path: 'a.txt', content: 'x' } },
+        () => 'next'
+    )) as { kind: string }
+    assert.equal(out.kind, 'deny')
+    assert.equal(asked.length, 0)
+    assert.deepEqual(refusals, [{ reason: 'unauthorized-chat', subject: 'write' }])
+})
+
+test('授权硬边界：本地 turn（isOriginated=false）不受影响，继续 next()', async () => {
+    const { deps, asked, refusals } = makeGateDeps({ isOriginated: () => false })
+    const out = await gateOf(deps)(
+        { name: 'bash', agent: { id: 'a1' }, arguments: { command: 'git status' } },
+        () => 'next'
+    )
+    assert.equal(out, 'next', '本地（非渠道）turn 直通')
+    assert.equal(asked.length, 0)
+    assert.deepEqual(refusals, [], '本地 turn 不写授权拒绝台账')
+})
+
+// ---------------------------------------------------------------------------
 // 提示词：未授权约束
 // ---------------------------------------------------------------------------
 

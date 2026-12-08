@@ -156,9 +156,22 @@ export function setupAuthorization(harness, deps, cfg = {}) {
         if (typeof harness.on === 'function')
             harness.on(event, listener);
     };
-    // ---- L2: manual-mode pre-execute gate (bash only, inline card Q&A) ----
+    // ---- L2: pre-execute gate (authorization hard boundary + manual bash Q&A) ----
     on('tools/pre-execute', async (exec, next) => {
         try {
+            // Authorization hard boundary, BEFORE everything else: an
+            // unauthorized channel-originated chat may execute NO tool — not
+            // even an allowlisted bash command, not a non-bash tool, and not in
+            // auto mode. No card is sent (there is nobody to answer it); one
+            // ledger row keeps the refusal visible.
+            if (exec.agent && deps.authorizationOf && deps.isOriginated(exec.agent) && !deps.authorizationOf(exec.agent)) {
+                deps.log('warn', 'authorization: unauthorized chat attempted a tool call; denying', exec.name);
+                try {
+                    deps.onRefused?.(exec.agent, 'unauthorized-chat', exec.name);
+                }
+                catch { /* ledger best effort */ }
+                return { kind: 'deny', reason: '该会话未授权：只能闲聊/只读，禁止执行工具（含白名单命令）' };
+            }
             if (exec.name !== 'bash' || !exec.agent)
                 return next();
             if (deps.readMode(exec.agent) !== 'manual')
@@ -174,16 +187,6 @@ export function setupAuthorization(harness, deps, cfg = {}) {
             });
             if (!gate.ask)
                 return gate.allowed ? { kind: 'allow' } : next();
-            // Authorization boundary: a chat that may not authorise never gets a
-            // card, so the command is denied outright (fail closed).
-            if (deps.authorizationOf && !deps.authorizationOf(exec.agent)) {
-                deps.log('warn', 'manual gate: the originating chat is not authorized to approve; denying');
-                try {
-                    deps.onRefused?.(exec.agent, 'unauthorized-chat');
-                }
-                catch { /* ledger best effort */ }
-                return { kind: 'deny', reason: '该会话未授权，不能审批（fail closed）' };
-            }
             deps.log('info', 'manual gate: asking approval for', cmd.slice(0, 120));
             const r = await deps.askCard(exec.agent, cmd, exec.signal);
             if (!r)

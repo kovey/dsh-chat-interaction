@@ -121,6 +121,11 @@ if (!here.ok && here.code === 'no-target') {
 - **强制点在本插件**：未授权会话的 `ask` / `confirm` 直接返回
   `{ ok:false, code:'unauthorized-chat' }` 且**不发卡片**；审批卡（含 harness 审批桥）
   也不会发给未授权会话；插件不执行该会话的 `/命令`、不发权限模式卡。
+- **工具执行是硬边界**：未授权会话的**所有**工具调用都在 `tools/pre-execute` 最前面被拒绝
+  （`{ kind:'deny' }`）——包括 manual 模式 allowlist 里的命令、非 bash 工具（write/edit 等）
+  以及 auto 模式；**不弹审批卡**，审批账本记一行 `decision:'unauthorized-chat'`
+  （`toolName` 为被拒工具）。它连白名单命令也执行不了，只能闲聊/只读。
+  本地（非渠道来源）turn 不受影响。
 - **通知不受限**：`notify` / `sendX` 照常可用 —— 通知不构成授权。
 - **授权只影响本插件的审批/命令/问答，不影响消息转发**：未授权会话的消息**仍然**进入
   `onInbound`（`authorized:false`）并仍然转交 agent（闲聊/只读，提示词带未授权安全约束）。

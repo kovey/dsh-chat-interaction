@@ -7,6 +7,27 @@
 
 ## [未发布]
 
+### 修复 —— 未授权会话硬拒绝一切工具（含 allowlist 与 auto 模式）
+
+- **问题**：授权边界此前只在 `tools/pre-execute` 走到"需要弹卡"的 bash + manual 路径上检查，
+  于是留下三个洞：① allowlist 命中在授权检查**之前**就放行；② 非 bash 工具（write/edit 等）
+  完全不经过该闸；③ auto 模式不受限。未授权会话因此仍能执行白名单命令、任意非 bash 工具，
+  在 auto 模式下甚至能执行任意命令。
+- **修复**：`setupAuthorization` 的 `tools/pre-execute` 回调把授权检查提到**所有判断之前**：
+  `exec.agent && deps.isOriginated(agent) && !deps.authorizationOf(agent)` 时，**任意工具**一律返回
+  `{ kind:'deny', reason:'该会话未授权：只能闲聊/只读，禁止执行工具（含白名单命令）' }`，
+  **不弹审批卡**，审批账本记一行 `decision:'unauthorized-chat'`（`toolName` = 被拒工具）。
+  原先位于 allowlist 之后的授权检查已删除（不重复）。
+- **不变**：授权会话在 manual（allowlist 直接 allow、未命中弹卡）与 auto 下的行为完全一致；
+  本地（非渠道来源，`isOriginated=false`）turn 直通 `next()`，TUI 不受影响。
+  未配置 `authorization` 时仍不启用该边界。
+- **文档**：README「授权会话」、API.md「授权」、UPGRADE 授权段同步写明
+  "未授权会话连白名单命令也会被拒绝、且所有工具一律拒绝"。
+- **测试**：`test/authorization.test.ts` 新增 5 项（未授权 + manual + allowlist 命中、
+  授权会话 allowlist 对照、未授权 + auto、未授权 + write 非 bash 工具、本地 turn 直通）；
+  `pnpm test` 全绿（282 → 287），`tsc -p tsconfig.json --noEmit` 与
+  `tsc -p tsconfig.test.json --noEmit` 通过。
+
 ### 新增 —— `api.authorization()` 无参解析当前会话（currentInitiator → origin）
 
 - **新增能力**：`api.authorization(target?)` 的 `target` 变为可选。**省略**时按顺序解析：

@@ -1,11 +1,15 @@
 /**
  * Authorization, generalized from dsh-feishu's P3 approval module.
  *
- * L2 manual-mode gate: a `tools/pre-execute` waterfall listener. For bash
- * calls made during channel-originated task turns while the project's
- * permission mode is `manual`, the command is put to an inline yes/no/always
- * card on the originating channel. `always` appends the exact command to the
- * project allowlist. Timeout / no recorded chat → deny (fail closed).
+ * L2 manual-mode gate: a `tools/pre-execute` waterfall listener. Its FIRST
+ * check is the authorization hard boundary: a channel-originated turn whose
+ * originating chat may not authorise is denied for EVERY tool call — bash or
+ * not, allowlisted or not, manual or auto — without ever showing a card.
+ * Only then, for bash calls made during channel-originated task turns while
+ * the project's permission mode is `manual`, the command is put to an inline
+ * yes/no/always card on the originating channel. `always` appends the exact
+ * command to the project allowlist. Timeout / no recorded chat → deny (fail
+ * closed). Local (non-channel) turns never meet the authorization boundary.
  *
  * L3 harness-approval bridge (default OFF): an `approval/request` answerer
  * that routes ANY harness approval ask to a channel card — for headless 24×7

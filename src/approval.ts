@@ -1,11 +1,15 @@
 /**
  * Authorization, generalized from dsh-feishu's P3 approval module.
  *
- * L2 manual-mode gate: a `tools/pre-execute` waterfall listener. For bash
- * calls made during channel-originated task turns while the project's
- * permission mode is `manual`, the command is put to an inline yes/no/always
- * card on the originating channel. `always` appends the exact command to the
- * project allowlist. Timeout / no recorded chat → deny (fail closed).
+ * L2 manual-mode gate: a `tools/pre-execute` waterfall listener. Its FIRST
+ * check is the authorization hard boundary: a channel-originated turn whose
+ * originating chat may not authorise is denied for EVERY tool call — bash or
+ * not, allowlisted or not, manual or auto — without ever showing a card.
+ * Only then, for bash calls made during channel-originated task turns while
+ * the project's permission mode is `manual`, the command is put to an inline
+ * yes/no/always card on the originating channel. `always` appends the exact
+ * command to the project allowlist. Timeout / no recorded chat → deny (fail
+ * closed). Local (non-channel) turns never meet the authorization boundary.
  *
  * L3 harness-approval bridge (default OFF): an `approval/request` answerer
  * that routes ANY harness approval ask to a channel card — for headless 24×7
@@ -315,9 +319,19 @@ export function setupAuthorization(
         if (typeof harness.on === 'function') harness.on(event, listener)
     }
 
-    // ---- L2: manual-mode pre-execute gate (bash only, inline card Q&A) ----
+    // ---- L2: pre-execute gate (authorization hard boundary + manual bash Q&A) ----
     on('tools/pre-execute', async (exec: PreExecutePayload, next: () => any) => {
         try {
+            // Authorization hard boundary, BEFORE everything else: an
+            // unauthorized channel-originated chat may execute NO tool — not
+            // even an allowlisted bash command, not a non-bash tool, and not in
+            // auto mode. No card is sent (there is nobody to answer it); one
+            // ledger row keeps the refusal visible.
+            if (exec.agent && deps.authorizationOf && deps.isOriginated(exec.agent) && !deps.authorizationOf(exec.agent)) {
+                deps.log('warn', 'authorization: unauthorized chat attempted a tool call; denying', exec.name)
+                try { deps.onRefused?.(exec.agent, 'unauthorized-chat', exec.name) } catch { /* ledger best effort */ }
+                return { kind: 'deny', reason: '该会话未授权：只能闲聊/只读，禁止执行工具（含白名单命令）' }
+            }
             if (exec.name !== 'bash' || !exec.agent) return next()
             if (deps.readMode(exec.agent) !== 'manual') return next()
             if (!deps.isOriginated(exec.agent)) return next()
@@ -329,13 +343,6 @@ export function setupAuthorization(
                 originated: true,
             })
             if (!gate.ask) return gate.allowed ? { kind: 'allow' } : next()
-            // Authorization boundary: a chat that may not authorise never gets a
-            // card, so the command is denied outright (fail closed).
-            if (deps.authorizationOf && !deps.authorizationOf(exec.agent)) {
-                deps.log('warn', 'manual gate: the originating chat is not authorized to approve; denying')
-                try { deps.onRefused?.(exec.agent, 'unauthorized-chat') } catch { /* ledger best effort */ }
-                return { kind: 'deny', reason: '该会话未授权，不能审批（fail closed）' }
-            }
             deps.log('info', 'manual gate: asking approval for', cmd.slice(0, 120))
             const r = await deps.askCard(exec.agent, cmd, exec.signal)
             if (!r) return { kind: 'deny', reason: '审批未通过/超时（fail closed）' }

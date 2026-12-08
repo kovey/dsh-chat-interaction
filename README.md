@@ -33,7 +33,7 @@
 2. **一个 hub 管所有渠道**。入站管线对所有渠道共用；工具按渠道命名空间自动生成：`feishu_send_message`、`wecom_send_card`、`ding_wait_reply`…… agent 在每个渠道上体验到完全一致的交互语义。
 3. **默认不连接（opt-in）**。与 dsh-feishu 一致：插件绝不自行建立连接，仅当用户明确要求（agent 调 `<渠道>_listener action=start`）或部署方显式配置 `role: 'listener'` 才连接。
 4. **绝不炸掉宿主**。adapter 的 send 只通过 `SendResult` 报错、connect 只通过 `ListenerStatus` 报错；teardown 释放所有 socket/定时器/waiters，保证 Node 事件循环可退出。
-5. **"能发消息" ≠ "能授权"**。`authorization` 把审批/命令/问答能力限定到授权会话；未授权会话的消息照常转发（`onInbound` + agent），但永远拿不到审批卡、也不产生放行。不配置时行为与旧版本完全一致。
+5. **"能发消息" ≠ "能授权"**。`authorization` 把审批/命令/问答能力限定到授权会话；未授权会话的消息照常转发（`onInbound` + agent），但永远拿不到审批卡、也不产生放行，且**执行不了任何工具（含 manual 模式白名单命令、含 auto 模式）**。不配置时行为与旧版本完全一致。
 
 ## 使用
 
@@ -554,6 +554,10 @@ authorization:
 
 **未授权会话会发生什么**（边界在本插件，不是"提示词自觉"）：
 
+- **工具执行（硬边界，最前面）**：未授权会话**不能执行任何工具**——包括 manual 模式命令白名单
+  （allowlist）里的命令、非 bash 工具（write/edit 等）以及 auto 模式；一律在 `tools/pre-execute`
+  最前面被拒绝（`{ kind:'deny' }`），**不弹审批卡**，审批账本记一行 `decision:'unauthorized-chat'`
+  （`toolName` 为被拒工具）。它只能闲聊/只读。
 - **审批**：`api.ask/confirm` 直接返回 `{ ok:false, code:'unauthorized-chat' }`，**不发卡片**；
   手动模式审批卡、harness 审批桥（`bridgeHarnessApproval`）也不会发给未授权会话——
   主机的四词应答里没有"未授权"，此时返回 `rejected`（**不可能是放行**）；
@@ -563,6 +567,8 @@ authorization:
   提示词带一行 `授权: 否（本会话未授权，只能闲聊/只读；禁止读取敏感信息）`
   与系统提示词里的授权边界约束，agent 只做闲聊/只读。
 - **通知不受限**：`notify` / `send*` 照常可用 —— 通知不构成授权。
+- **本地 TUI 不受影响**：授权硬边界只作用于**渠道来源**的 turn（`isOriginated=true`）；
+  TUI 里直接发起的工具调用没有来源会话，完全不受 `authorization` 约束。
 
 下游插件用 `api.authorization(target)` 或每条入站消息的 `msg.authorized` 得到同一事实
 （**只暴露布尔，不暴露名单**），自己决定还要不要再收紧。完整契约见 [API.md](API.md#授权谁能审批)。
