@@ -5,7 +5,7 @@
 
 > 安装：`dsh plugin --profile <profile> add github:kovey/dsh-chat-interaction#<tag>`
 
-## [未发布]
+## [0.4.0] - 2026-12-08
 
 ### 修复 —— 未授权会话硬拒绝一切工具（含 allowlist 与 auto 模式）
 
@@ -617,6 +617,7 @@
   `session.events → snapshotEvents()` 破坏性变化
 - 安装：`github:` 直装（构建产物入库，免构建）；自带 `cordis.patch.yml`
 
+[0.4.0]: https://github.com/kovey/dsh-chat-interaction/releases/tag/v0.4.0
 [0.3.10]: https://github.com/kovey/dsh-chat-interaction/releases/tag/v0.3.10
 [0.3.9]: https://github.com/kovey/dsh-chat-interaction/releases/tag/v0.3.9
 [0.3.8]: https://github.com/kovey/dsh-chat-interaction/releases/tag/v0.3.8
