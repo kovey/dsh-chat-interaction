@@ -42,6 +42,14 @@ export declare function statePaths(channel: string, cwd?: string, cfg?: {
      * which is the historical behaviour; a filled list restricts it.
      */
     approvers: string;
+    /**
+     * Who may AUTHORISE at all (approve / answer questions) in this channel
+     * (one chat id per line, `#` comments, `chatId` or `channel:chatId`).
+     * Absent or empty + `authorization.required: false` = no restriction
+     * (the historical behaviour); a filled list restricts authorisation to
+     * exactly those chats. Never expose the list itself through the API.
+     */
+    authorizedChats: string;
     /** Append-only JSONL of every approval decision (who/when/which card). */
     approvalLedger: string;
     /**

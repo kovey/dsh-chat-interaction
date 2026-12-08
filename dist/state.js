@@ -170,6 +170,14 @@ export function statePaths(channel, cwd = process.cwd(), cfg = {}) {
          * which is the historical behaviour; a filled list restricts it.
          */
         approvers: path.join(proj, `${channel}-approvers.txt`),
+        /**
+         * Who may AUTHORISE at all (approve / answer questions) in this channel
+         * (one chat id per line, `#` comments, `chatId` or `channel:chatId`).
+         * Absent or empty + `authorization.required: false` = no restriction
+         * (the historical behaviour); a filled list restricts authorisation to
+         * exactly those chats. Never expose the list itself through the API.
+         */
+        authorizedChats: path.join(proj, `${channel}-authorized-chats.txt`),
         /** Append-only JSONL of every approval decision (who/when/which card). */
         approvalLedger: path.join(proj, `${channel}-approvals.jsonl`),
         /**

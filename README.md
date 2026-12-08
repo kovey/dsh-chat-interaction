@@ -33,6 +33,7 @@
 2. **一个 hub 管所有渠道**。入站管线对所有渠道共用；工具按渠道命名空间自动生成：`feishu_send_message`、`wecom_send_card`、`ding_wait_reply`…… agent 在每个渠道上体验到完全一致的交互语义。
 3. **默认不连接（opt-in）**。与 dsh-feishu 一致：插件绝不自行建立连接，仅当用户明确要求（agent 调 `<渠道>_listener action=start`）或部署方显式配置 `role: 'listener'` 才连接。
 4. **绝不炸掉宿主**。adapter 的 send 只通过 `SendResult` 报错、connect 只通过 `ListenerStatus` 报错；teardown 释放所有 socket/定时器/waiters，保证 Node 事件循环可退出。
+5. **"能发消息" ≠ "能授权"**。`authorization` 把审批/命令/问答能力限定到授权会话；未授权会话的消息照常转发（`onInbound` + agent），但永远拿不到审批卡、也不产生放行。不配置时行为与旧版本完全一致。
 
 ## 使用
 
@@ -133,6 +134,24 @@ link 安装同样要在 profile 的 `bundles` 里加 `dsh-chat-interaction`，�
       models: { low: 'deepseek-v4-flash', high: 'deepseek-v4-pro' }
     router:
       evaluator: auto            # 命令/确认/闲聊自治；rule = 不花模型调用
+    authorization:               # 谁能授权/审批（不配 = 不限制，现有部署行为不变）
+      chats: ['oc_xxxxxxxx']     # 允许授权的会话；写 'feishu:oc_x' 只对该渠道生效
+      required: false            # true = 即使 chats 为空也拒绝一切授权（fail closed）
+```
+
+**授权会话（可选，强烈建议 24×7 部署配置）**：`authorization.chats` 与项目文件
+`<项目>/.dsh/chat-interaction/<渠道>-authorized-chats.txt`（一行一个，`#` 注释，条目写
+`chatId` 或 `channel:chatId`）是**并集**。名单外的会话：不能审批（不发审批卡、`ask/confirm`
+返回 `unauthorized-chat`）、不执行 `/命令`、不发权限模式卡，但**消息照常转交 agent**
+（仅闲聊/只读，提示词带「授权: 否」安全约束）。详见
+[授权会话（谁能审批）](#授权会话谁能审批)。**不配置时行为与旧版本完全一致**。
+
+```txt
+# <项目>/.dsh/chat-interaction/feishu-authorized-chats.txt
+oc_老板的私聊
+oc_运维群
+# 条目也可带渠道前缀（只在该渠道生效；共享 authorization.file 时更有用）
+# feishu:oc_另一个会话
 ```
 
 **b) 渠道凭证（飞书 App ID/Secret、企微 CorpID/Secret/Token/AESKey）**
@@ -512,6 +531,46 @@ class DingChannel extends BaseChannel {
 - **每 chat 记忆**：`chatDir`（默认 `<项目>/.dsh/chat-interaction/chat-history/<渠道>/<chat_id>.json`），保留 `chatHistoryTurns` 轮。
 - 没有模型 key、没有命令、甚至 router 整个关掉：管线仍然完整（全部转交 agent）。
 
+## 授权会话（谁能审批）
+
+**问题**：机器人通常同时被私聊、群聊、甚至陌生人消息触达。消息可以照常转交，但
+**"能读到这条消息"不等于"有权批准一次部署/一次交付/一个新依赖"**。
+
+`authorization` 把**授权能力**限定到指定会话（默认不配置 = 不限制，行为与旧版本一致）：
+
+```yaml
+authorization:
+  chats: ['oc_xxxxxxxx', 'feishu:oc_yyyy']   # 名单：chatId 或 channel:chatId
+  required: false                            # true = 即使名单为空也拒绝一切授权
+  file: ''                                   # 额外文件；默认 <项目>/.dsh/chat-interaction/<渠道>-authorized-chats.txt
+```
+
+| 情形 | `authorized` | `restricted`（API 报告） |
+|---|---|---|
+| 未配置名单（`chats` 空、文件不存在、`required:false`） | `true` | `false` |
+| 会话在名单内 | `true` | `true` |
+| 会话不在名单内 | `false` | `true` |
+| `required:true` 且名单为空 | `false`（一律） | `true` |
+
+**未授权会话会发生什么**（边界在本插件，不是"提示词自觉"）：
+
+- **审批**：`api.ask/confirm` 直接返回 `{ ok:false, code:'unauthorized-chat' }`，**不发卡片**；
+  手动模式审批卡、harness 审批桥（`bridgeHarnessApproval`）也不会发给未授权会话——
+  主机的四词应答里没有"未授权"，此时返回 `rejected`（**不可能是放行**）；
+  项目审批账本记一行 `decision:'unauthorized-chat'`（含"没有记录到会话"的 fail-closed 情形）。
+- **命令/卡片**：router 不执行该会话的 `/命令`，不发权限模式卡，也不替它解析待确认问题。
+- **消息不丢**：仍然进入 `api.onInbound`（`authorized:false`）并仍然转交 agent；
+  提示词带一行 `授权: 否（本会话未授权，只能闲聊/只读；禁止读取敏感信息）`
+  与系统提示词里的授权边界约束，agent 只做闲聊/只读。
+- **通知不受限**：`notify` / `send*` 照常可用 —— 通知不构成授权。
+
+下游插件用 `api.authorization(target)` 或每条入站消息的 `msg.authorized` 得到同一事实
+（**只暴露布尔，不暴露名单**），自己决定还要不要再收紧。完整契约见 [API.md](API.md#授权谁能审批)。
+
+> **升级**：不配置 `authorization` 时一切照旧（`restricted:false` / `authorized:true`），
+> 既有部署无需改动；要收紧时先加 `chats`，确认审批链路仍通，再考虑 `required:true`。
+> 名单文件每次调用时重读（与审批人名单一致），加/减会话不必重启宿主。
+
 ## 24×7 与心跳接管（lease）
 
 同一层可以同时部署在**两个地方**：launchd/systemd 常驻的 headless 服务，和你在用的 TUI 会话。
@@ -700,6 +759,9 @@ if (chat?.apiVersion >= 1) {
 - **答案出处**：`ask()` / `waitForAction()` 返回 `chatId` + `chatKind`（`p2p`/`group`）+ `by` + `messageId`，
   审批台账可写清"谁、从哪个会话、哪条消息"；`onAnswerIgnored` + `stats()` 让"非白名单代答"可见
 - **会话类型查询**：`chatKind()` / `resolveChat()`（未知会话明确 `unknown-chat`，不猜）
+- **授权查询**：`authorization(target)` → `{ authorized, restricted }`，以及每条入站消息上的
+  `msg.authorized`（boolean，只暴露结论、不暴露名单）。未授权会话不发审批卡/不执行 `/命令`，
+  但消息**照常转发**给 `onInbound` 与 agent —— 下游插件据此自行决策
 - **入站附件**：`onInbound` 拿到与 agent 相同的消息——图片在 `imagePaths`，非图片文件在
   `files`（`{ path, name?, mime?, size?, kind? }`，已落地到 `chat-interaction/<channel>-media/`），
   下载失败进 `imageErrors` / `fileErrors`，不影响消息投递
@@ -749,6 +811,11 @@ if (chat?.apiVersion >= 1) {
     activeWindowMs: 600_000,           // followup 后 bash 视为渠道来源的窗口
     answerTimeoutMs: 300_000,          // 审批卡超时 → fail closed
     bridgeHarnessApproval: false,      // L3: 把所有 harness 审批转渠道卡片 (headless)
+  },
+  authorization: {                     // 谁能授权/审批；不配 = 不限制（向后兼容）
+    chats: [],                         // ['oc_x'] 或 ['feishu:oc_x']；与下面的文件取并集
+    required: false,                   // true = 名单为空时也拒绝一切授权（fail closed）
+    file: '',                          // 额外文件；默认 <项目>/.dsh/chat-interaction/<渠道>-authorized-chats.txt（相对路径按项目根解析）
   },
   channels: {
     feishu: {
@@ -822,6 +889,7 @@ src/
   <channel>-permission-mode.txt       权限模式（auto / manual）
   <channel>-permission-allowlist.txt  命令白名单
   <channel>-approvers.txt             审批人名单（open_id 或 user_id 均可）
+  <channel>-authorized-chats.txt      允许授权的会话（chatId 或 channel:chatId，# 注释；不配 = 不限制）
   <channel>-approvals.jsonl           审批账本（append-only）
   <channel>-cards/                    卡片存档（点击后重建）
   <channel>-media/                    入站图片/文件

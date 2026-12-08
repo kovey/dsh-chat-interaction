@@ -64,6 +64,9 @@ export function apply(ctx: any) {
 
 解析失败返回 `{ ok: false, code: 'no-target' }`。
 
+> `api.authorization()` 是唯一允许**省略 target** 的方法：省略时只解析"当前 agent 回合的会话"
+> （见「授权」一节），**不会**回退到上表的 active chat。
+
 > **`p2pChat` 的语义**：每个项目/渠道的 `<项目>/.dsh/chat-interaction/<channel>-last-p2p-chat.txt` 记录的是
 > **最后一个私聊者**（最近一次 P2P 入站消息的会话 id），**不是"当前审批人"也不是通用目标**。
 > 把它当作审批目标是一个坑：它可能已经换成别人。发问前若要断言"这确实是私聊"，用
@@ -80,6 +83,51 @@ export function apply(ctx: any) {
 | `api.capabilities(channel)` | `ApiResult<{ cards, richText, images, files?, inbound }>` |
 | `api.status(channel)` / `api.connect(channel)` / `api.disconnect(channel)` | 监听器状态与连接控制（受渠道租约约束） |
 | `api.authState(channel)` | 权限模式 / allowlist / active chat / 待确认问题 |
+| `api.authorization(target?)` | `ApiResult<{ authorized, restricted }>` —— 该会话**能否授权**（`target` 可省略 = 当前 agent 回合的会话，见下节） |
+
+### 授权（谁能审批）
+
+部署方可以用 `authorization.chats` / `<渠道>-authorized-chats.txt` 把**授权能力**限定到指定会话。
+下游插件只需要读一个**布尔**，不需要知道名单内容（API 也从不返回名单）：
+
+```ts
+const auth = chat.authorization({ channel: 'feishu', chatId: 'oc_x' }) // 显式指定会话
+const here = chat.authorization()                                      // 当前 agent 回合的会话
+if (auth.ok) {
+    auth.value.authorized   // 该会话能否授权/审批
+    auth.value.restricted   // 是否配置了授权限制；false = 未配置，人人可授权（向后兼容）
+}
+if (!here.ok && here.code === 'no-target') {
+    // 回合外调用（或该 agent 不是被渠道消息唤醒的）：请显式传 { channel, chatId }
+}
+```
+
+`authorization(target?)` 的解析顺序：
+
+1. **显式 `target`** → 与其它方法完全相同的解析（见「目标解析」）；行为与旧版本一致。
+2. **省略 `target`** → `ctx.get('agents').currentInitiator()` 取当前回合的 agent，用其 id 查本插件
+   记录的渠道来源（`origin`：最近一次把渠道消息转交给该 agent 的 channel + chatId）。
+   命中时返回结构与显式传参**完全一致**（同样的 `authorized` / `restricted`）。
+3. **两者都拿不到**（回合外、宿主无 `agents` 服务、或该 agent 从未被渠道消息唤醒）→
+   `{ ok: false, code: 'no-target' }`。**不猜"最后活跃会话"**，也不读 active chat 文件——
+   拿不到上下文时宁可拒绝，也不把一个可能已经换人的会话当成当前会话。
+
+> **回合外调用请显式传参**：`currentInitiator()` 只在 agent 回合内（含其发起的异步调用链）有值。
+> 定时任务、宿主启动钩子、其它插件的后台循环等回合外代码请传 `{ channel, chatId }`
+> （或 `{ agent }` / `{ channel }`）。
+
+- 同一结论也会写在每条入站消息上：`api.onInbound` 收到的 `msg.authorized`
+  （`false` = 该会话未授权；未配置授权时恒为 `true`，便于下游统一读取）。
+- **强制点在本插件**：未授权会话的 `ask` / `confirm` 直接返回
+  `{ ok:false, code:'unauthorized-chat' }` 且**不发卡片**；审批卡（含 harness 审批桥）
+  也不会发给未授权会话；插件不执行该会话的 `/命令`、不发权限模式卡。
+- **通知不受限**：`notify` / `sendX` 照常可用 —— 通知不构成授权。
+- **授权只影响本插件的审批/命令/问答，不影响消息转发**：未授权会话的消息**仍然**进入
+  `onInbound`（`authorized:false`）并仍然转交 agent（闲聊/只读，提示词带未授权安全约束）。
+  下游插件据此自行决策自己要不要拒绝。
+
+> 名单本身不通过 API 暴露（只有布尔）；`restricted` 只回答"是否配置了限制"。
+> 未配置授权列表时行为与旧版本完全一致（`restricted:false`、`authorized:true`）。
 
 ### 发送
 
@@ -133,6 +181,8 @@ if (ans.ok) {
 - 答案可以是：按钮点击、选项 `value`、选项 `label`、**1 起始的序号**。
 - 无 `options` 时，下一条（匹配 `from` 的）消息就是答案。
 - 等待期间无关消息不会打断，也不会被吞掉（它们继续按正常路由处理）。
+- **未授权会话**（见「授权（谁能审批）」）直接返回
+  `{ ok:false, code:'unauthorized-chat' }`，不会发卡片、也不会等待回答；`confirm()` 同理。
 
 **被忽略的回答是可观测的**（"有人试图代答"不能只表现为超时）：
 
@@ -213,6 +263,26 @@ sub.dispose()
 ```
 
 观察者**不能消费**消息（消息仍会走正常路由/唤醒），抛错会被记录而不影响管线。
+
+**授权标记**：每条消息都带 `authorized: boolean`（`msg.authorized`）——
+
+| 值 | 含义 |
+|---|---|
+| `true` | 该会话可以授权/审批（**未配置授权列表时恒为 `true`**，向后兼容） |
+| `false` | 该会话未授权：本插件不会为它发审批卡、不执行 `/命令`，但消息**照常投递**给观察者与 agent（闲聊/只读） |
+
+观察者拿到的是与 agent、router **同一个对象**（授权结论在去重后、路由前就写好了），
+所以下游插件可以据此自行决定"这条消息能不能当授权用"；本插件只提供事实与自己的边界。
+
+```ts
+const sub = chat.onInbound((msg) => {
+    if (msg.authorized === false) {
+        audit.write(`${msg.channel}/${msg.chatId} 未授权，忽略其审批类请求`)
+        return
+    }
+    // …按授权会话处理
+})
+```
 
 **附件契约（图片与文件）**：观察者拿到的是与 agent 相同的 `InboundMessage`，附件已经落地成本地文件：
 
@@ -309,6 +379,7 @@ const sub = chat.onInbound((msg) => {
 | `timeout` | 等待超时 | 用 `defaultOption` 或提示用户 |
 | `aborted` | 调用方通过 `signal` 取消 | 正常终止 |
 | `unknown-chat` | 该会话从未被观测到、也没有 p2p 标记 | 先发一条消息或显式传 channel+chatId，再用 resolveChat 确认 |
+| `unauthorized-chat` | 该会话未授权（`authorization.chats` / `<channel>-authorized-chats.txt` 名单外，或 `authorization.required=true`） | 换授权会话；用 `api.authorization(target?)` 先查 |
 | `internal` | API 已释放或未预期错误 | 记录日志 |
 
 ## 生命周期与 HMR
@@ -321,8 +392,10 @@ const sub = chat.onInbound((msg) => {
 
 - `api.apiVersion` 是**契约版本**，与本包 semver 独立。
 - **新增**方法或可选字段 → `apiVersion` 不变（向后兼容）。例如 `chatId` / `chatKind` /
-  `onAnswerIgnored` / `stats` / `resolveChat` 都是本类新增（`AskAnswer.chatId` 属于**必填**字段，
+  `onAnswerIgnored` / `stats` / `resolveChat` / `authorization` 都是本类新增（`AskAnswer.chatId` 属于**必填**字段，
   但只影响读取方对返回值的类型断言，不改变调用方式）。
+- **错误码**可以新增（如 `unauthorized-chat`）：调用方应按"未知 code 也不崩溃"的方式处理
+  `ApiResult`，而不是假设 code 集合固定。
 - **删除/改变语义/修改必填参数** → `apiVersion` +1，并在 CHANGELOG 的「破坏性变更」中说明。
 - 插件应以 `if (chat.apiVersion >= N)` 做能力判断，而不是比较包版本号。
 

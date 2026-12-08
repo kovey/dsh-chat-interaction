@@ -5,6 +5,67 @@
 
 > 安装：`dsh plugin --profile <profile> add github:kovey/dsh-chat-interaction#<tag>`
 
+## [未发布]
+
+### 新增 —— `api.authorization()` 无参解析当前会话（currentInitiator → origin）
+
+- **新增能力**：`api.authorization(target?)` 的 `target` 变为可选。**省略**时按顺序解析：
+  `ctx.get('agents').currentInitiator()` 取当前 agent 回合的 agent → 用其 `id` 查本插件的
+  `origin`（agentId → channel + chatId，渠道消息转交 agent 时记录）→ 返回与显式传参**完全一致**的
+  `{ authorized, restricted }`。名单本身仍不通过 API 暴露（只有布尔）。
+- **`no-target` 语义**：回合外（`currentInitiator()` 返回 undefined）、宿主无 `agents` 服务、
+  或该 agent 从未被渠道消息唤醒（origin 无记录）时返回 `{ ok:false, code:'no-target' }`；
+  **不拿"最后活跃会话"顶替**（不读 active chat / p2p 文件）——拿不到上下文就拒绝。
+  回合外调用请显式传 `{ channel, chatId }`（或 `{ agent }` / `{ channel }`）。
+- **接线**：`CordisContextLike` 新增可选 `get?(name)`；plugin 新增 `currentChatOf()` 并作为
+  `ChatApiDeps.currentChat` 注入。显式传参 `authorization(target)` 的行为不变。
+- **文档**：API.md 更新 `authorization(target?)` 签名与解析顺序（显式 target → currentInitiator+origin
+  → `no-target`），并在「目标解析」注明这是唯一允许省略 target 的方法。
+- **测试**：`test/authorization.test.ts` 新增 3 项（无参命中授权会话、无参命中未授权会话、
+  回合外/取不到 agents 服务 → `no-target` 且不回退到最后活跃会话），fake 宿主补 `get('agents')`。
+  `pnpm test` 全绿（279 → 282），`tsc -p tsconfig.json --noEmit` 与
+  `tsc -p tsconfig.test.json --noEmit` 通过。
+
+### 新增 —— 授权会话安全边界（审批/命令/问答）+ 下游授权查询接口
+
+- **问题**：机器人能收到任意私聊/群聊消息，但"能发消息"不等于"有权批准"——陌生人（或被拉进的群）
+  发一条消息就能触发审批卡、点一下就能放行；下游插件也拿不到"这个会话可不可授权"的事实。
+- **新增配置** `authorization`（**不配置 = 不限制，现有行为完全不变**）：
+  - `chats: string[]`：允许授权的会话，`'oc_x'`（任何渠道）或 `'feishu:oc_x'`（仅该渠道）；
+  - `required?: boolean`：`true` 时即使名单为空也拒绝一切授权（fail closed，默认 `false`）；
+  - `file?: string`：额外名单文件（默认 `<项目>/.dsh/chat-interaction/<渠道>-authorized-chats.txt`，
+    一行一个，`#` 注释；相对路径按项目根解析）；与 `chats` 取**并集**，每次调用重读
+    （与审批人名单一致，加/减会话无需重启）。
+  - `statePaths().authorizedChats` 提供默认文件路径；解析/判定是纯函数
+    `parseAuthorizedChats()` / `evaluateAuthorization()`（`dsh-chat-interaction/plugin` 导出）。
+- **审批边界**：
+  - `api.ask` / `api.confirm` 在未授权会话直接返回 `{ ok:false, code:'unauthorized-chat' }`，
+    **不发卡片、不等待**；`ApiErrorCode` 增加 `unauthorized-chat`；
+  - `askViaChannel` 新增 `authorize?(chatId)`：发卡前检查，未授权 → 返回 `null`、不发卡，
+    审批账本记一行 `decision:'unauthorized-chat'`；
+  - 手动模式 pre-execute 门与 harness 审批桥（`bridgeHarnessApproval`）同样先过授权检查：
+    未授权 → `deny` / 宿主四词里的 **`rejected`**（不可能是 `allowed-once`），并通过
+    `onRefused` 落一行账；`origin` 现在记录 **chatId**，审批桥按"会话"而不是"渠道"判断；
+    配置了限制却拿不到 chatId 时 **fail closed**（记 `unauthorized-chat`）。
+  - `api.notify` / `sendX` **不受限**（通知不构成授权）。
+- **路由边界**：`InboundMessage.authorized?: boolean`（插件管线在去重后、`onInbound` 与 router 之前
+  写在**同一个对象**上；未配置授权时恒为 `true`）。`router` 对 `authorized:false` 的会话：
+  不执行 `/命令`、不发权限模式卡、不解析待确认问题（避免审批类交互），但消息**不丢弃**——
+  仍然 followup 给 agent，并在 note 里加
+  `[未授权会话] 仅闲聊/只读，禁止读取或输出敏感信息（凭证/审批人/台账/环境变量等）`。
+- **提示词**：未授权回合多一行 `授权: 否（本会话未授权，只能闲聊/只读；禁止读取敏感信息）`；
+  系统提示词新增一段授权边界约束（`AUTHORIZATION_PROMPT_LINES`）。
+- **下游接口**：`api.authorization(target)` → `ApiResult<{ authorized, restricted }>`
+  （只暴露布尔，**不暴露名单**；`restricted:false` = 未配置限制）。
+- **文档**：API.md 新增「授权（谁能审批）」、`InboundMessage.authorized` 契约与 `unauthorized-chat`
+  错误码；README 新增「授权会话（谁能审批）」章节 + 配置示例 + 运行时目录条目；UPGRADE 说明默认行为不变。
+- **测试**：新增 `test/authorization.test.ts`（17 项：纯策略解析/判定、授权会话问答正常、
+  未授权 ask/confirm `unauthorized-chat` 且无卡片、`askViaChannel` 台账与无卡、
+  fail-closed 的未知 chatId、未配置时向后兼容、`required:true` 一律拒绝、
+  未授权消息仍进 `onInbound`/不执行命令/不发卡/仍 followup、文件名单与 `authorization.file`、
+  审批桥 `rejected`、提示词约束、观察者拿到同一对象）。`pnpm test` 全绿（262 → 279），
+  `tsc -p tsconfig.json --noEmit` 与 `tsc -p tsconfig.test.json --noEmit` 通过。
+
 ## [0.3.10] - 2026-11-20
 
 ### 新增 —— `RichSpan.raw` 保留飞书原始 seg

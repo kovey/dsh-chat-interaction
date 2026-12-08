@@ -92,7 +92,12 @@ export interface ApprovalLedgerEntry {
     userId?: string;
     decision: 'allow' | 'deny' | 'timeout' | 'send-failed' | 'unauthorized' | 'stale-click'
     /** A text answer refused because the flow demands a button click. */
-     | 'text-rejected';
+     | 'text-rejected'
+    /**
+     * The CHAT may not authorise at all (outside `authorization.chats`).
+     * Distinct from `unauthorized` (a user outside the approver list).
+     */
+     | 'unauthorized-chat';
     /** How the decision arrived: a nonce-bound click, or a typed answer. */
     via?: 'click' | 'text';
     /** The tool that asked, when the payload carried one. */
@@ -161,6 +166,18 @@ export interface ApprovalDeps {
     /** True while the agent is inside a channel-originated task window. */
     isOriginated(agent: PreExecutePayload['agent']): boolean;
     /**
+     * May the agent's originating CHAT authorise at all? `false` = known
+     * unauthorized (or a restriction is configured and the chat is unknown);
+     * the approval bridge then returns `rejected` without sending a card.
+     * Omitted → no authorization boundary is configured.
+     */
+    authorizationOf?(agent: PreExecutePayload['agent']): boolean;
+    /**
+     * A request refused before any card was sent — the host keeps its audit
+     * trail complete (one ledger row per refusal, `reason` is the decision).
+     */
+    onRefused?(agent: PreExecutePayload['agent'], reason: 'unauthorized-chat', subject?: string): void;
+    /**
      * Put the command to an inline card on the originating channel and wait
      * for the answer. Resolve null on timeout / send failure (fail closed).
      */
@@ -222,5 +239,12 @@ export interface AskViaChannelOptions {
      * historical behaviour where a typed answer still works.
      */
     requireTokenClick?: boolean;
+    /**
+     * May THIS chat authorise at all? Called before any card is built/sent.
+     * `false` → no card, one ledger row `unauthorized-chat`, resolve null.
+     * The id passed is `''` when no chat is recorded, so a restricted
+     * deployment can fail closed on "cannot tell which chat".
+     */
+    authorize?: (chatId: string) => boolean;
 }
 export declare function askViaChannel(opts: AskViaChannelOptions, cmd: string, signal?: AbortSignal): Promise<AnswerDecision | null>;

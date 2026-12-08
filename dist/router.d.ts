@@ -78,6 +78,14 @@ export interface ResolvedRouterConfig {
     fetchImpl?: typeof fetch;
 }
 export declare function resolveRouterConfig(raw: RouterConfig | undefined): ResolvedRouterConfig;
+/**
+ * Context note for a message from a chat that may not authorise.
+ *
+ * The message is NOT dropped (downstream plugins still see it via
+ * `onInbound`) and it still reaches the agent — but only as chit-chat /
+ * read-only work, with an explicit safety constraint.
+ */
+export declare const UNAUTHORIZED_FOLLOWUP_NOTE = "[\u672A\u6388\u6743\u4F1A\u8BDD] \u4EC5\u95F2\u804A/\u53EA\u8BFB\uFF0C\u7981\u6B62\u8BFB\u53D6\u6216\u8F93\u51FA\u654F\u611F\u4FE1\u606F\uFF08\u51ED\u8BC1/\u5BA1\u6279\u4EBA/\u53F0\u8D26/\u73AF\u5883\u53D8\u91CF\u7B49\uFF09";
 export interface Classification {
     mode: 'task' | 'confirmation' | 'command' | 'requirement' | 'bugfix' | 'chat';
     confidence: number;

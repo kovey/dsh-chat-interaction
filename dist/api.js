@@ -151,7 +151,42 @@ export function createChatApi(deps) {
         return ok(hit);
     };
     const adapterOf = (channel) => adapters.get(channel);
+    /**
+     * Authorization for one resolved chat. `deps.authorize` absent = every chat
+     * may authorise (backward compatible). A THROWING policy fails closed: a
+     * broken check must never silently grant an approval.
+     */
+    const authorizationOf = (channel, chatId) => {
+        if (!deps.authorize)
+            return { authorized: true, restricted: false };
+        try {
+            return deps.authorize(channel, chatId);
+        }
+        catch (e) {
+            log('error', 'authorization check failed; refusing (fail closed):', e.message);
+            return { authorized: false, restricted: true };
+        }
+    };
     const sendOk = (channel, chatId, r) => r.ok ? ok({ channel, chatId, messageId: r.messageId }) : fail('send-failed', r.error || 'send failed');
+    /**
+     * The chat of the current agent turn — the no-argument `authorization()`
+     * target. Deliberately narrow: only an explicitly resolved current chat
+     * qualifies. It never falls back to the active-chat files, because that
+     * would turn "who is asking now" into a guess about "who asked last".
+     * A host lookup that throws is treated as "no context" (fail closed).
+     */
+    const currentChatTarget = () => {
+        if (!deps.currentChat)
+            return null;
+        try {
+            const hit = deps.currentChat();
+            return hit && hit.channel && hit.chatId ? { channel: hit.channel, chatId: hit.chatId } : null;
+        }
+        catch (e) {
+            log('warn', 'current chat lookup failed; no-target:', e.message);
+            return null;
+        }
+    };
     // ---- sending -----------------------------------------------------------
     const sendText = async (target, text) => {
         if (disposed)
@@ -228,6 +263,13 @@ export function createChatApi(deps) {
         const adapter = adapterOf(channel);
         if (!adapter)
             return fail('channel-not-found', `unknown channel "${channel}"`);
+        // Authorization boundary: an unauthorized chat never gets a question
+        // card and can never produce an answer (a notification is not an
+        // authorisation, so `notify` below stays unrestricted).
+        if (!authorizationOf(channel, chatId).authorized) {
+            log('warn', `ask refused: chat ${channel}/${chatId} is not authorized to authorise`);
+            return fail('unauthorized-chat', `chat ${channel}/${chatId} is not authorized to answer approval questions (authorization.chats)`);
+        }
         counters.askedQuestions += 1;
         const options = request.options ?? [];
         const nonce = randomUUID().replace(/-/g, '').slice(0, 16);
@@ -534,6 +576,21 @@ export function createChatApi(deps) {
             return kind === undefined
                 ? fail('unknown-chat', `chat ${t.value.channel}/${t.value.chatId} has not been observed and has no p2p marker`)
                 : ok(kind);
+        },
+        authorization(target) {
+            // Explicit target → unchanged resolution. No target → ONLY the
+            // current agent turn's chat; nothing is guessed.
+            if (target !== undefined) {
+                const t = resolve(target);
+                if (!t.ok)
+                    return t;
+                return ok(authorizationOf(t.value.channel, t.value.chatId));
+            }
+            const current = currentChatTarget();
+            if (!current) {
+                return fail('no-target', '无法确定当前会话：请在 agent 回合内调用，或显式传 { channel, chatId }');
+            }
+            return ok(authorizationOf(current.channel, current.chatId));
         },
         resolveChat(target) {
             const t = resolve(target);

@@ -71,6 +71,14 @@ const FORBIDDEN_RE = [
 ];
 const REQUIREMENT_KEYWORD_RE = /(需求|新增|添加|功能|实现|开发|requirement|feature|写一个|加一个|做一个|上线)/i;
 const BUG_REPORT_KEYWORD_RE = /(报错|报\s*bug|出\s*bug|bug|异常|崩溃|闪退|错误信息|错误提示|error|exception|stack\s*trace|\b500\b)/i;
+/**
+ * Context note for a message from a chat that may not authorise.
+ *
+ * The message is NOT dropped (downstream plugins still see it via
+ * `onInbound`) and it still reaches the agent — but only as chit-chat /
+ * read-only work, with an explicit safety constraint.
+ */
+export const UNAUTHORIZED_FOLLOWUP_NOTE = '[未授权会话] 仅闲聊/只读，禁止读取或输出敏感信息（凭证/审批人/台账/环境变量等）';
 const INTENT_COMMAND_MAP = [
     { re: /(最近的?git\s*提交|最近提交|最新改动|提交记录|commits?)/i, cmd: 'git log --oneline -10' },
     { re: /(代码状态|git\s*状态|git\s*status)/i, cmd: 'git status' },
@@ -672,6 +680,16 @@ export function createRouter(deps) {
     const router = async (msg) => {
         if (!cfg.enabled)
             return { handled: false, followup: true, mode: 'followup' };
+        // Authorization boundary: a chat that may not authorise gets NO plugin
+        // action that could approve something — no `/commands`, no
+        // permission-mode / disambiguation cards, no pending-question resolution
+        // (and no task marker written for it). The message itself is never
+        // dropped: it still wakes the agent as chit-chat / read-only with an
+        // explicit safety note.
+        if (msg.authorized === false) {
+            log('info', `router: unauthorized chat ${msg.channel}/${msg.chatId} — forwarding read-only (no commands/cards)`);
+            return { handled: false, followup: true, mode: 'unauthorized', followupNote: UNAUTHORIZED_FOLLOWUP_NOTE };
+        }
         try {
             // 0) plugin-registered slash commands win over everything else:
             //    `/deploy` is an explicit instruction, not an answer to a card

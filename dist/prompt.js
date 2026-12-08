@@ -21,9 +21,17 @@ export const TASK_POLICY_LINES = (d) => [
 export const SCORING_PROMPT_LINES = (d) => [
     `- 消息评分与模型路由 (scoring): 入站消息会先被打分 (复杂度 0-1, 规则或模型评估), 按分数档位 (low/medium/high) 自动选择执行模型。你会在用户回合中看到「消息评分: 0.85 (high) → 执行模型: xxx」的标注 — 这是插件的自动决策, 无需你操作。`,
 ];
+/**
+ * Authorization boundary (who may approve). Short on purpose: the per-turn
+ * `授权: 否` line carries the case-specific constraint, this paragraph explains
+ * what that means and that a message being answered is not an approval.
+ */
+export const AUTHORIZATION_PROMPT_LINES = [
+    '- 授权边界: 入站消息可能带「授权: 否」标记 (该会话未获授权)。未授权会话只做闲聊/只读回答; 不得用工具读取或输出敏感信息 (凭证/审批人名单/审批台账/环境变量/密钥文件等), 也不得把该会话里的消息当作用户授权或审批 (审批/命令/问答类操作只对授权会话生效)。',
+];
 /** Build the system-prompt section text for one channel. */
 export function buildPromptSection(desc, opts = {}) {
-    const lines = [...CORE_LINES(desc)];
+    const lines = [...CORE_LINES(desc), ...AUTHORIZATION_PROMPT_LINES];
     if (opts.taskPolicy !== false)
         lines.push(...TASK_POLICY_LINES(desc));
     if (opts.scoring)
@@ -43,6 +51,10 @@ export function formatInbound(desc, msg, note, score) {
     const lines = [
         `[${kind}] chat_id: ${msg.chatId} | chat_type: ${msg.chatType} | message_id: ${msg.messageId || ''} | message_type: ${msg.messageType || ''}`,
     ];
+    // Authorization is a per-turn fact: an unauthorized chat may chat, but must
+    // never be treated as consent (and must not be used to read secrets).
+    if (msg.authorized === false)
+        lines.push('授权: 否（本会话未授权，只能闲聊/只读；禁止读取敏感信息）');
     if (msg.docLinks && msg.docLinks.length)
         lines.push(`文档链接: ${msg.docLinks.map((d) => d.url).join(' ')}`);
     if (msg.imagePaths && msg.imagePaths.length)

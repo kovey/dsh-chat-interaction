@@ -130,6 +130,13 @@ export function isHarnessContext(ctx: unknown): ctx is HarnessContext {
  */
 export interface CordisContextLike {
     /**
+     * cordis service lookup (`ctx.get(name)`). Used for services whose
+     * optional members are not part of the flat slice above — currently the
+     * `agents` service's `currentInitiator()` (the agent of the current turn).
+     * Optional: tests / custom hosts may not provide it.
+     */
+    get?: (name: string) => unknown
+    /**
      * dsh-agent's agent registry. dsh 0.2.2-rc.2 renamed `roots()` to `list()`
      * (all live agents, registration order); both shapes are accepted so the
      * plugin keeps working across the rc.1 → rc.2 boundary.

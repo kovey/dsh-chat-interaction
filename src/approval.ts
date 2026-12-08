@@ -143,6 +143,11 @@ export interface ApprovalLedgerEntry {
         | 'stale-click'
         /** A text answer refused because the flow demands a button click. */
         | 'text-rejected'
+        /**
+         * The CHAT may not authorise at all (outside `authorization.chats`).
+         * Distinct from `unauthorized` (a user outside the approver list).
+         */
+        | 'unauthorized-chat'
     /** How the decision arrived: a nonce-bound click, or a typed answer. */
     via?: 'click' | 'text'
     /** The tool that asked, when the payload carried one. */
@@ -267,6 +272,18 @@ export interface ApprovalDeps {
     /** True while the agent is inside a channel-originated task window. */
     isOriginated(agent: PreExecutePayload['agent']): boolean
     /**
+     * May the agent's originating CHAT authorise at all? `false` = known
+     * unauthorized (or a restriction is configured and the chat is unknown);
+     * the approval bridge then returns `rejected` without sending a card.
+     * Omitted → no authorization boundary is configured.
+     */
+    authorizationOf?(agent: PreExecutePayload['agent']): boolean
+    /**
+     * A request refused before any card was sent — the host keeps its audit
+     * trail complete (one ledger row per refusal, `reason` is the decision).
+     */
+    onRefused?(agent: PreExecutePayload['agent'], reason: 'unauthorized-chat', subject?: string): void
+    /**
      * Put the command to an inline card on the originating channel and wait
      * for the answer. Resolve null on timeout / send failure (fail closed).
      */
@@ -312,6 +329,13 @@ export function setupAuthorization(
                 originated: true,
             })
             if (!gate.ask) return gate.allowed ? { kind: 'allow' } : next()
+            // Authorization boundary: a chat that may not authorise never gets a
+            // card, so the command is denied outright (fail closed).
+            if (deps.authorizationOf && !deps.authorizationOf(exec.agent)) {
+                deps.log('warn', 'manual gate: the originating chat is not authorized to approve; denying')
+                try { deps.onRefused?.(exec.agent, 'unauthorized-chat') } catch { /* ledger best effort */ }
+                return { kind: 'deny', reason: '该会话未授权，不能审批（fail closed）' }
+            }
             deps.log('info', 'manual gate: asking approval for', cmd.slice(0, 120))
             const r = await deps.askCard(exec.agent, cmd, exec.signal)
             if (!r) return { kind: 'deny', reason: '审批未通过/超时（fail closed）' }
@@ -330,6 +354,18 @@ export function setupAuthorization(
         on('approval/request', async (req: ApprovalRequestPayload, next: () => any): Promise<HarnessApprovalReply | unknown> => {
             try {
                 const cmd = `${req.toolName || '?'}${req.callId ? ' (call ' + String(req.callId).slice(0, 12) + ')' : ''}`
+                // Authorization boundary: an unauthorized (or, under a restriction,
+                // an unidentifiable) originating chat never reaches a card. The
+                // host's four-word contract has no "unauthorized", so the refusal
+                // is `rejected` — and it can never be mistaken for silence.
+                if (deps.authorizationOf && !deps.authorizationOf(req.agent)) {
+                    deps.log(
+                        'warn',
+                        `harness approval bridge: the originating chat is not authorized; rejected${req.callId ? ` (call ${String(req.callId).slice(0, 12)})` : ''}`
+                    )
+                    try { deps.onRefused?.(req.agent, 'unauthorized-chat', req.toolName) } catch { /* ledger best effort */ }
+                    return 'rejected'
+                }
                 deps.log('info', 'harness approval bridge: asking for', cmd)
                 const originated = req.agent ? deps.isOriginated(req.agent) : false
                 const r = await deps.askCard(
@@ -403,6 +439,13 @@ export interface AskViaChannelOptions {
      * historical behaviour where a typed answer still works.
      */
     requireTokenClick?: boolean
+    /**
+     * May THIS chat authorise at all? Called before any card is built/sent.
+     * `false` → no card, one ledger row `unauthorized-chat`, resolve null.
+     * The id passed is `''` when no chat is recorded, so a restricted
+     * deployment can fail closed on "cannot tell which chat".
+     */
+    authorize?: (chatId: string) => boolean
 }
 
 /** How many unauthorised clicks are answered before giving up (bounded noise). */
@@ -417,6 +460,13 @@ export async function askViaChannel(opts: AskViaChannelOptions, cmd: string, sig
         } catch (e) {
             opts.log('error', 'approval ledger write failed:', (e as Error).message)
         }
+    }
+    if (opts.authorize && !opts.authorize(chatId ?? '')) {
+        // Authorization boundary: nothing is sent. The refusal is recorded so
+        // "someone tried to approve from an unauthorized chat" is visible.
+        opts.log('warn', 'approval refused: this chat is not authorized to approve (no card sent)')
+        ledger({ decision: 'unauthorized-chat' })
+        return null
     }
     if (!chatId) {
         opts.log('warn', 'no chat recorded for approval; denying (fail closed)')

@@ -116,6 +116,20 @@ export interface InboundMessage {
     fileErrors?: string[];
     /** Original create timestamp as reported by the platform. */
     timestamp?: string;
+    /**
+     * Whether this chat may authorise (approve) things through this layer.
+     *
+     * The plugin pipeline always sets it on the object every downstream
+     * consumer sees (onInbound observers, router, agent turn): `true` when no
+     * authorization list is configured — that keeps the historical behaviour —
+     * and `false` for a chat outside the configured list (or when
+     * `authorization.required` is set and nothing is listed).
+     *
+     * Downstream plugins decide for themselves what an unauthorized chat may
+     * do; this plugin only withholds its own approval/question/command surface
+     * and adds a read-only safety constraint to the agent turn.
+     */
+    authorized?: boolean;
     /** Raw normalized platform payload, for routers that need more. */
     raw?: unknown;
 }

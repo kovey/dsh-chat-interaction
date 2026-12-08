@@ -2,6 +2,23 @@
 
 > 变更明细见 [CHANGELOG.md](CHANGELOG.md)；安装/配置细节见 [README.md](README.md)。
 
+## 授权会话（谁能审批）：默认不启用，无需迁移
+
+新版本增加可选的 `authorization` 配置（审批/命令/问答的授权边界）：
+
+| 你的情况 | 需要做什么 |
+|---|---|
+| 没有配置 `authorization`（绝大多数部署） | **什么都不用做** —— `restricted:false` / `authorized:true`，行为与升级前完全一致 |
+| 想收紧到指定会话 | 配置 `authorization.chats`（或项目文件 `<项目>/.dsh/chat-interaction/<渠道>-authorized-chats.txt`）；先只加名单、确认审批链路仍通，再考虑 `required:true` |
+| 用 `permission.bridgeHarnessApproval`（headless 审批桥） | 同上；未授权会话的审批请求返回 `rejected`（不可能放行），账本记 `unauthorized-chat` |
+| 下游插件读 `api.ask/confirm` | 未授权会话会拿到新的错误码 `unauthorized-chat`（请按"未知 code 不崩溃"处理） |
+| 下游插件用 `onInbound` | 每条消息新增 `msg.authorized`（`true`/`false`；未配置授权时恒为 `true`），可直接据此决策 |
+
+- 名单文件与审批人名单一样**每次调用重读**：加/减会话不必重启宿主。
+- 旧版本产生的状态文件不需要迁移；新文件 `<channel>-authorized-chats.txt` 不存在就等于"不限制"。
+- **注意**：`authorized:false` 的会话不会收到任何审批卡，也执行不了 `/命令`；消息仍会转交 agent
+  （仅闲聊/只读，提示词带安全约束）。若你把机器人接进了群，建议至少不要给"陌生私聊"授权。
+
 ## 谁需要升级到 v0.2.0
 
 > **前置条件：宿主必须先升到 DSH ≥ 0.2.0-rc.1；**0.2.1-rc.1/rc.2、0.2.2-rc.1 / rc.2 / rc.3 / rc.4 亦已核实并显式列入 peer**。** 本版 peer 声明为 `^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1`，
@@ -61,7 +78,7 @@ head -1 ~/.dsh/chat-interaction.log     # 期望: … dsh-chat-interaction v0.1.
 | 待答问题 | `<项目>/.dsh/chat-interaction/pending/` |
 | 卡片存档 | `<项目>/.dsh/chat-interaction/<channel>-cards/` |
 | 对话记忆 | `<项目>/.dsh/chat-interaction/chat-history/` |
-| 审批人 / 账本 / 权限模式 / active chat / P2P 标记 / 媒体 / 任务标记 | `<项目>/.dsh/chat-interaction/` |
+| 审批人 / 授权会话名单 / 账本 / 权限模式 / active chat / P2P 标记 / 媒体 / 任务标记 | `<项目>/.dsh/chat-interaction/` |
 | 项目级凭据 | `<项目>/.dsh/chat-interaction/<channel>-app.json`（旧 `<项目>/.dsh/<channel>-app.json` 仍可读） |
 
 **从 0.3.5 及更早升级**：首次运行会自动把旧 `<项目>/.dsh/*` 下的小型状态**复制**到新目录

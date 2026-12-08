@@ -110,6 +110,33 @@ export interface PluginConfig {
          */
         role?: InstanceRole;
     };
+    /**
+     * Who may AUTHORISE (approve / answer questions) through this layer.
+     * A chat outside the list can still chat with the agent and still reaches
+     * `api.onInbound` (`authorized: false`), but it can never approve anything,
+     * never gets an approval card and never runs a plugin slash command.
+     *
+     * Omitted entirely = no restriction (the historical behaviour).
+     */
+    authorization?: {
+        /**
+         * Allowed chats: `'oc_x'` (any channel) or `'feishu:oc_x'`
+         * (that channel only). Empty + `required: false` = unrestricted.
+         */
+        chats?: string[];
+        /**
+         * `true` = refuse every authorisation even when `chats` is empty
+         * (fail closed; default `false`).
+         */
+        required?: boolean;
+        /**
+         * Extra list file, one entry per line (`#` starts a comment). Default
+         * `<project>/.dsh/chat-interaction/<channel>-authorized-chats.txt`.
+         * When set, it replaces that per-channel default (entries may carry a
+         * `channel:` prefix to scope themselves).
+         */
+        file?: string;
+    };
     /** Custom logger override. */
     log?: LogFn;
 }
@@ -127,8 +154,50 @@ export interface ResolvedPluginConfig {
         sendApprovalArtifacts: boolean;
         requireTokenClick: boolean;
     };
+    authorization: {
+        /** Raw configured entries (`chatId` or `channel:chatId`), parsed later. */
+        chats: string[];
+        required: boolean;
+        /** Extra file (already `~`-expanded); empty = the per-channel project file. */
+        file: string;
+    };
 }
 export declare function resolvePluginConfig(raw?: PluginConfig): ResolvedPluginConfig;
+/** One authorization entry: a bare chat id (any channel) or `channel:chatId`. */
+export interface AuthorizedChatEntry {
+    /** Channel this entry is scoped to; absent = every channel. */
+    channel?: string;
+    chatId: string;
+}
+/**
+ * Parse authorization entries: one per line, `#` starts a comment, blanks are
+ * ignored. An entry is `chatId` (applies to every channel) or `channel:chatId`
+ * (that channel only). Duplicates are dropped.
+ *
+ * The parsed entries are policy input only — they are never returned by any
+ * public API (callers see booleans, never the list itself).
+ */
+export declare function parseAuthorizedChats(text: string | null | undefined): AuthorizedChatEntry[];
+/**
+ * Decide whether ONE chat may authorise.
+ *
+ * Rules (the same for config and file entries):
+ *  - `required: true` → only listed chats may, even when nothing is listed;
+ *  - a non-empty list relevant to this channel → only listed chats may;
+ *  - nothing listed and `required !== true` → every chat may
+ *    (`restricted: false` — the historical behaviour).
+ *
+ * `restricted` reports whether a restriction is configured for THIS channel
+ * (that is what `api.authorization()` exposes; the list itself never is).
+ */
+export declare function evaluateAuthorization(entries: AuthorizedChatEntry[], opts: {
+    required?: boolean;
+    channel: string;
+    chatId: string;
+}): {
+    authorized: boolean;
+    restricted: boolean;
+};
 /** The assembled layer, returned by apply() and exported as a service. */
 export interface DshChatLayer {
     name: string;

@@ -74,6 +74,11 @@ const CONFIG_DEFAULTS = {
         sendApprovalArtifacts: true,
         requireTokenClick: false,
     },
+    authorization: {
+        chats: [],
+        required: false,
+        file: '',
+    },
 };
 export function resolvePluginConfig(raw = {}) {
     return {
@@ -82,7 +87,56 @@ export function resolvePluginConfig(raw = {}) {
         spoolFile: raw.spoolFile || CONFIG_DEFAULTS.spoolFile,
         pendingDir: raw.pendingDir || CONFIG_DEFAULTS.pendingDir,
         permission: { ...CONFIG_DEFAULTS.permission, ...(raw.permission || {}) },
+        authorization: {
+            chats: (raw.authorization?.chats ?? []).map((c) => String(c)),
+            required: raw.authorization?.required === true,
+            file: expandHome(raw.authorization?.file || ''),
+        },
     };
+}
+/**
+ * Parse authorization entries: one per line, `#` starts a comment, blanks are
+ * ignored. An entry is `chatId` (applies to every channel) or `channel:chatId`
+ * (that channel only). Duplicates are dropped.
+ *
+ * The parsed entries are policy input only — they are never returned by any
+ * public API (callers see booleans, never the list itself).
+ */
+export function parseAuthorizedChats(text) {
+    const out = [];
+    for (const rawLine of String(text ?? '').split(/\r?\n/)) {
+        const line = rawLine.replace(/#.*$/, '').trim();
+        if (!line)
+            continue;
+        const colon = line.indexOf(':');
+        const channel = colon > 0 ? line.slice(0, colon).trim() : '';
+        const chatId = (colon > 0 ? line.slice(colon + 1) : line).trim();
+        if (!chatId)
+            continue;
+        const entry = channel ? { channel, chatId } : { chatId };
+        if (!out.some((e) => e.chatId === entry.chatId && e.channel === entry.channel))
+            out.push(entry);
+    }
+    return out;
+}
+/**
+ * Decide whether ONE chat may authorise.
+ *
+ * Rules (the same for config and file entries):
+ *  - `required: true` → only listed chats may, even when nothing is listed;
+ *  - a non-empty list relevant to this channel → only listed chats may;
+ *  - nothing listed and `required !== true` → every chat may
+ *    (`restricted: false` — the historical behaviour).
+ *
+ * `restricted` reports whether a restriction is configured for THIS channel
+ * (that is what `api.authorization()` exposes; the list itself never is).
+ */
+export function evaluateAuthorization(entries, opts) {
+    const relevant = entries.filter((e) => e.channel === undefined || e.channel === opts.channel);
+    const restricted = opts.required === true || relevant.length > 0;
+    if (!restricted)
+        return { authorized: true, restricted: false };
+    return { authorized: relevant.some((e) => e.chatId === opts.chatId), restricted: true };
 }
 const RETRYABLE_CODES = ['SERVER', 'TIMEOUT', 'TRANSPORT', 'RATE_LIMIT', 'EMPTY_RESPONSE'];
 /**
@@ -161,8 +215,47 @@ function applyInner(ctx, config, artifacts) {
         // Project-scoped: open questions belong to the project that asked them.
         dir: cfg.pendingDir ? expandHome(cfg.pendingDir) : path.join(chatStateDir(bridge.cwdOf()), 'pending'),
     });
-    // Channel-origin tracking: agentId → { at, channel } (approval gate).
+    // Channel-origin tracking: agentId → { at, channel, chatId } (approval gate).
+    // The chatId is what lets the approval bridge tell WHICH chat a request came
+    // from — the authorization boundary must judge the chat, not just the channel.
     const origin = new Map();
+    // ---- authorization policy: who may approve / answer --------------------
+    const authCfg = cfg.authorization;
+    const authEntries = parseAuthorizedChats(authCfg.chats.join('\n'));
+    /**
+     * The list file for one channel: the configured one (a relative path means
+     * "inside the project", never the host's process cwd — that would read a
+     * different file depending on how dsh was started), else the project's
+     * per-channel default.
+     */
+    const authorizationFileOf = (channel) => {
+        if (!authCfg.file)
+            return statePaths(channel, bridge.cwdOf()).authorizedChats;
+        return path.isAbsolute(authCfg.file) ? authCfg.file : path.resolve(bridge.cwdOf(), authCfg.file);
+    };
+    /**
+     * Effective authorization for one chat = config entries ∪ that channel's
+     * list file. The file is re-read per call (like the approver list), so an
+     * operator can add/remove an allowed chat without restarting the host.
+     */
+    const authorizationFor = (channel, chatId) => {
+        let entries = authEntries;
+        try {
+            const extra = parseAuthorizedChats(readFileSafe(authorizationFileOf(channel)));
+            if (extra.length)
+                entries = [...authEntries, ...extra];
+        }
+        catch { /* unreadable file = no extra entries (never grant on doubt) */ }
+        return evaluateAuthorization(entries, { required: authCfg.required, channel, chatId });
+    };
+    if (authCfg.required || authEntries.length) {
+        // Never log the list itself (chat ids are not secrets, but the policy
+        // stays opaque from the outside); only that a restriction exists.
+        log('info', `authorization: restricted (required=${authCfg.required}, config entries=${authEntries.length})`);
+    }
+    else {
+        log('info', 'authorization: unrestricted (no list configured) — historical behaviour');
+    }
     // ---- adapters ----------------------------------------------------------
     const adapters = new Map();
     const buildAdapter = (name, channelCfg) => {
@@ -219,6 +312,11 @@ function applyInner(ctx, config, artifacts) {
         ack: config.ack,
         hasPendingQuestion: (channel, chatId) => pendingStore.has(channel, chatId),
         recordState: (msg) => {
+            // Authorization is decided ONCE per inbound message and written onto
+            // the SAME object every downstream consumer sees: the hub calls this
+            // after dedupe and before onInbound observers and the router, so
+            // both get a stable boolean (`true` when nothing is configured).
+            msg.authorized = authorizationFor(msg.channel, msg.chatId).authorized;
             const paths = statePaths(msg.channel, bridge.cwdOf());
             writeActiveChat(paths, msg.chatId, bridge.cwdOf());
             if (msg.chatType === 'p2p' && msg.chatId) {
@@ -253,7 +351,7 @@ function applyInner(ctx, config, artifacts) {
             if (ok) {
                 const agent = bridge.pickRootAgent();
                 if (agent)
-                    origin.set(agent.id, { at: Date.now(), channel: msg.channel });
+                    origin.set(agent.id, { at: Date.now(), channel: msg.channel, chatId: msg.chatId });
             }
             return ok;
         },
@@ -311,6 +409,33 @@ function applyInner(ctx, config, artifacts) {
         catch { /* unknown */ }
         return undefined;
     };
+    /**
+     * The chat of the CURRENT agent turn, used by the no-argument
+     * `api.authorization()`. One hop only:
+     *
+     *   ctx.get('agents').currentInitiator() → agent.id → origin (channel+chatId)
+     *
+     * Outside a turn `currentInitiator()` is undefined; when the agent was
+     * never woken by a channel message, `origin` has no row. Both return
+     * undefined — the API answers `no-target` instead of guessing "the last
+     * active chat". Every host access is guarded: this must never throw.
+     */
+    const currentChatOf = () => {
+        try {
+            const agents = ctx.get?.('agents');
+            const agent = agents?.currentInitiator?.();
+            const id = agent && typeof agent.id === 'string' ? agent.id : '';
+            if (!id)
+                return undefined;
+            const hit = origin.get(id);
+            if (!hit || !hit.chatId)
+                return undefined;
+            return { channel: hit.channel, chatId: hit.chatId };
+        }
+        catch {
+            return undefined;
+        }
+    };
     const api = createChatApi({
         pluginVersion: PACKAGE_VERSION,
         hub,
@@ -318,7 +443,9 @@ function applyInner(ctx, config, artifacts) {
         adapters,
         resolveActive: resolveActiveTarget,
         resolveForAgent: resolveAgentTarget,
+        currentChat: () => currentChatOf(),
         resolveChatKind,
+        authorize: (channel, chatId) => authorizationFor(channel, chatId),
         connect: (channel) => connectChannel(channel),
         disconnect: (channel) => disconnectChannel(channel),
         status: (channel) => hub.status(channel),
@@ -487,6 +614,24 @@ function applyInner(ctx, config, artifacts) {
         return bridge.cwdOf();
     };
     const channelOfAgent = (agent) => (agent && agent.id ? origin.get(agent.id)?.channel : undefined) || adapters.keys().next().value || 'feishu';
+    /**
+     * The chat an agent is currently serving: the channel-originated message
+     * that woke it first (exact), then the project's p2p / active chat markers.
+     * Empty when nothing is known — callers must fail closed on that.
+     */
+    const approvalChatIdOf = (agent) => {
+        const channel = channelOfAgent(agent);
+        const fromOrigin = agent && agent.id ? origin.get(agent.id)?.chatId : undefined;
+        if (fromOrigin)
+            return fromOrigin;
+        try {
+            const paths = statePaths(channel, cwdOfAgent(agent));
+            return (readFileSafe(paths.p2pChat) || readFileSafe(paths.activeChat)).trim();
+        }
+        catch {
+            return '';
+        }
+    };
     // dsh 0.2.2: the host announces model-catalog reloads; drop our guard cache so a
     // model added/removed in settings.yaml takes effect without waiting for the TTL.
     harness.on?.('llm/models-updated', () => {
@@ -517,13 +662,45 @@ function applyInner(ctx, config, artifacts) {
             const m = origin.get(agent.id);
             return !!m && Date.now() - m.at < cfg.permission.activeWindowMs;
         },
+        /**
+         * Can the agent's originating chat authorise at all? This is the
+         * fail-closed gate of the approval bridge: a configured restriction plus
+         * an unknown chat, or a chat outside the list, never reaches a card.
+         */
+        authorizationOf: (agent) => {
+            const channel = channelOfAgent(agent);
+            const chatId = approvalChatIdOf(agent);
+            const auth = authorizationFor(channel, chatId);
+            if (!auth.authorized) {
+                (config.log || log)('warn', `authorization: approval refused — chat is not authorized (${channel}${chatId ? `/${chatId}` : ', no chat recorded'})`);
+            }
+            return auth.authorized;
+        },
+        onRefused: (agent, reason, subject) => {
+            // The bridge refuses BEFORE any card, so no askViaChannel ledger row
+            // exists; write one here to keep the IM audit trail complete.
+            const channel = channelOfAgent(agent);
+            try {
+                const paths = statePaths(channel, cwdOfAgent(agent));
+                fs.appendFileSync(paths.approvalLedger, JSON.stringify({
+                    at: Date.now(),
+                    chatId: approvalChatIdOf(agent),
+                    decision: reason,
+                    ...(subject === undefined ? {} : { toolName: subject }),
+                    nonce: '',
+                }) + '\n');
+            }
+            catch (e) {
+                (config.log || log)('error', 'approval ledger write failed:', e.message);
+            }
+        },
         askCard: async (agent, cmd, signal, subject) => {
             const channel = channelOfAgent(agent);
             const adapter = adapters.get(channel);
             if (!adapter)
                 return null;
             const paths = statePaths(channel, cwdOfAgent(agent));
-            const chatId = readFileSafe(paths.p2pChat) || readFileSafe(paths.activeChat);
+            const chatId = approvalChatIdOf(agent);
             // The approver list is PROJECT-local (no global fallback): a decision
             // that lands in the wrong chat is a decision about the wrong project.
             const approvers = cfg.permission.requireApproverList
@@ -540,6 +717,13 @@ function applyInner(ctx, config, artifacts) {
                 answerTimeoutMs: cfg.permission.answerTimeoutMs,
                 approvers,
                 requireTokenClick: cfg.permission.requireTokenClick,
+                /**
+                 * Authorization boundary, checked BEFORE any card: a chat
+                 * outside the configured list (or an unknown chat while a
+                 * restriction is active) gets a ledger row instead of a card.
+                 * An empty id is only authorized when nothing is restricted.
+                 */
+                authorize: (id) => authorizationFor(channel, id).authorized,
                 respond: async (text) => {
                     if (chatId)
                         await hub.sendText(channel, chatId, text);

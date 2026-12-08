@@ -4,7 +4,9 @@ import type { ChannelAdapter } from './channel.js';
 import type { AuthState, ButtonSpec, CardSpec, ChannelCapabilities, InboundMessage, ListenerStatus, SendResult } from './types.js';
 /** Bump when a breaking change lands in this contract. */
 export declare const CHAT_INTERACTION_API_VERSION = 1;
-export type ApiErrorCode = 'invalid-argument' | 'no-target' | 'channel-not-found' | 'channel-unsupported' | 'send-failed' | 'timeout' | 'aborted' | 'unknown-chat' | 'internal';
+export type ApiErrorCode = 'invalid-argument' | 'no-target' | 'channel-not-found' | 'channel-unsupported' | 'send-failed' | 'timeout' | 'aborted' | 'unknown-chat'
+/** The chat may not authorise (approve / answer) on this deployment. */
+ | 'unauthorized-chat' | 'internal';
 export type ApiResult<T> = {
     ok: true;
     value: T;
@@ -216,6 +218,28 @@ export interface ChatInteractionApi {
     sendCard(target: ChatTarget, card: CardSpec): Promise<ApiResult<SendOk>>;
     sendFile(target: FileRequest): Promise<ApiResult<SendOk>>;
     ask(request: AskRequest): Promise<ApiResult<AskAnswer>>;
+    /**
+     * Whether a chat may authorise (approve / answer questions) through this
+     * layer. `restricted: false` means no authorization list is configured
+     * (every chat may — the historical behaviour). Only booleans are exposed;
+     * the configured list itself is never returned.
+     *
+     * With an explicit `target` the chat is resolved exactly like every other
+     * call (see {@link ChatTarget}). Without one, the chat of the CURRENT agent
+     * turn is used: `agents.currentInitiator()` → the plugin's origin record
+     * (agentId → channel + chatId). Outside an agent turn (or when no origin
+     * was recorded) the answer is `{ ok:false, code:'no-target' }` — the last
+     * active chat is never substituted. Callers that must work outside a turn
+     * should pass `{ channel, chatId }` explicitly.
+     *
+     * This is introspection, not permission: `ask`/`confirm` enforce the same
+     * policy and answer `unauthorized-chat`. Sending (`notify`/`sendX`) is NOT
+     * restricted — a notification is not an authorisation.
+     */
+    authorization(target?: ChatTarget): ApiResult<{
+        authorized: boolean;
+        restricted: boolean;
+    }>;
     /** Observe answer attempts that were rejected (whitelist / option mismatch). */
     onAnswerIgnored(handler: (event: IgnoredAnswer) => void): {
         dispose(): void;
@@ -255,10 +279,30 @@ export interface ChatApiDeps {
         id: string;
     }): ResolvedTarget | null;
     /**
+     * Chat of the CURRENT agent turn (`agents.currentInitiator()` → the
+     * plugin's origin record). Omitted, or returning undefined outside a turn /
+     * when no origin was recorded → `authorization()` without a target answers
+     * `no-target` (the last active chat is never guessed).
+     */
+    currentChat?(): {
+        channel: string;
+        chatId: string;
+    } | undefined;
+    /**
      * Kind of a chat the plugin knows about (observed inbound messages, or the
      * project's p2p marker). Omitted → the API reports `unknown-chat`.
      */
     resolveChatKind?(channel: string, chatId: string): 'p2p' | 'group' | undefined;
+    /**
+     * Authorization policy for one chat. `ask` / `confirm` refuse with
+     * `unauthorized-chat` when `authorized` is false; `notify` / `sendX` are
+     * not affected (a notification is not an authorisation).
+     * Omitted → every chat may ask (backward compatible).
+     */
+    authorize?(channel: string, chatId: string): {
+        authorized: boolean;
+        restricted: boolean;
+    };
     connect(channel: string): Promise<ListenerStatus>;
     disconnect(channel: string): Promise<ListenerStatus>;
     status(channel: string): ListenerStatus;

@@ -174,6 +174,16 @@ export function setupAuthorization(harness, deps, cfg = {}) {
             });
             if (!gate.ask)
                 return gate.allowed ? { kind: 'allow' } : next();
+            // Authorization boundary: a chat that may not authorise never gets a
+            // card, so the command is denied outright (fail closed).
+            if (deps.authorizationOf && !deps.authorizationOf(exec.agent)) {
+                deps.log('warn', 'manual gate: the originating chat is not authorized to approve; denying');
+                try {
+                    deps.onRefused?.(exec.agent, 'unauthorized-chat');
+                }
+                catch { /* ledger best effort */ }
+                return { kind: 'deny', reason: '该会话未授权，不能审批（fail closed）' };
+            }
             deps.log('info', 'manual gate: asking approval for', cmd.slice(0, 120));
             const r = await deps.askCard(exec.agent, cmd, exec.signal);
             if (!r)
@@ -195,6 +205,18 @@ export function setupAuthorization(harness, deps, cfg = {}) {
         on('approval/request', async (req, next) => {
             try {
                 const cmd = `${req.toolName || '?'}${req.callId ? ' (call ' + String(req.callId).slice(0, 12) + ')' : ''}`;
+                // Authorization boundary: an unauthorized (or, under a restriction,
+                // an unidentifiable) originating chat never reaches a card. The
+                // host's four-word contract has no "unauthorized", so the refusal
+                // is `rejected` — and it can never be mistaken for silence.
+                if (deps.authorizationOf && !deps.authorizationOf(req.agent)) {
+                    deps.log('warn', `harness approval bridge: the originating chat is not authorized; rejected${req.callId ? ` (call ${String(req.callId).slice(0, 12)})` : ''}`);
+                    try {
+                        deps.onRefused?.(req.agent, 'unauthorized-chat', req.toolName);
+                    }
+                    catch { /* ledger best effort */ }
+                    return 'rejected';
+                }
                 deps.log('info', 'harness approval bridge: asking for', cmd);
                 const originated = req.agent ? deps.isOriginated(req.agent) : false;
                 const r = await deps.askCard(req.agent, String(req.reason || cmd).slice(0, CMD_MAX_CHARS * 4), req.signal, req.toolName);
@@ -237,6 +259,13 @@ export async function askViaChannel(opts, cmd, signal) {
             opts.log('error', 'approval ledger write failed:', e.message);
         }
     };
+    if (opts.authorize && !opts.authorize(chatId ?? '')) {
+        // Authorization boundary: nothing is sent. The refusal is recorded so
+        // "someone tried to approve from an unauthorized chat" is visible.
+        opts.log('warn', 'approval refused: this chat is not authorized to approve (no card sent)');
+        ledger({ decision: 'unauthorized-chat' });
+        return null;
+    }
     if (!chatId) {
         opts.log('warn', 'no chat recorded for approval; denying (fail closed)');
         ledger({ decision: 'send-failed' });
