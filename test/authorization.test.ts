@@ -572,6 +572,152 @@ test('authorization.file 覆盖默认文件路径（相对路径按项目根解�
 })
 
 // ---------------------------------------------------------------------------
+// h) 多项目隔离：授权名单按各自项目根解析，两个项目互不影响
+// ---------------------------------------------------------------------------
+
+/**
+ * `setup()` 的"指定项目根"版本：在同一个进程里装配两个项目的 layer，
+ * 用于验证授权名单不会因为共享路径或缓存而串项目。
+ */
+function setupIn(root: string, authorization?: PluginConfig['authorization']) {
+    fs.mkdirSync(path.join(root, '.dsh'), { recursive: true })
+    const ctx = new FakeContext(root)
+    const layer = apply(ctx, {
+        logFile: path.join(root, 'layer.log'),
+        spoolFile: path.join(root, 'spool.jsonl'),
+        pendingDir: path.join(root, 'pending'),
+        scoring: { enabled: false },
+        channelFactories: { probe: () => new Probe() },
+        ...(authorization ? { authorization } : {}),
+    } as never) as DshChatLayer
+    assert.ok(layer, 'layer assembled')
+    const ch = layer.adapters.get('probe') as Probe
+    assert.ok(ch, 'probe channel assembled')
+    return { root, ctx, layer, ch }
+}
+
+function twoProjectRoots(): { rootA: string; rootB: string } {
+    return {
+        rootA: fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-auth-proj-a-')),
+        rootB: fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-auth-proj-b-')),
+    }
+}
+
+/** 授权判定（断言 ok，返回 { authorized, restricted }）。 */
+function probeAuth(layer: DshChatLayer, chatId: string): { authorized: boolean; restricted: boolean } {
+    const r = layer.api.authorization({ channel: 'probe', chatId })
+    assert.equal(r.ok, true, `authorization(${chatId}) ok`)
+    return r.ok ? r.value : { authorized: false, restricted: true }
+}
+
+test('双项目隔离：默认 <channel>-authorized-chats.txt 各读各的，同一 chatId 只在各自项目放行', () => {
+    const { rootA, rootB } = twoProjectRoots()
+    const fileA = statePaths('probe', rootA).authorizedChats
+    const fileB = statePaths('probe', rootB).authorizedChats
+    // 先写各自的名单，再分别装配两个 layer（模拟两个项目各自已有名单）
+    fs.mkdirSync(path.dirname(fileA), { recursive: true })
+    fs.writeFileSync(fileA, '# 项目 A 的授权会话\noc_a\n')
+    fs.mkdirSync(path.dirname(fileB), { recursive: true })
+    fs.writeFileSync(fileB, '# 项目 B 的授权会话\noc_b\n')
+
+    const a = setupIn(rootA)
+    const b = setupIn(rootB)
+    try {
+        assert.notEqual(fileA, fileB, '两个项目的默认名单文件路径不同')
+        assert.ok(fileA.startsWith(rootA) && fileB.startsWith(rootB), '名单文件位于各自项目根内')
+
+        // AC-001：同一 chatId 在一个项目放行、在另一个项目拒绝
+        assert.deepEqual(probeAuth(a.layer, 'oc_a'), { authorized: true, restricted: true }, 'A 自己的会话在 A 放行')
+        assert.deepEqual(probeAuth(a.layer, 'oc_b'), { authorized: false, restricted: true }, 'B 的会话不得在 A 放行')
+        assert.deepEqual(probeAuth(b.layer, 'oc_b'), { authorized: true, restricted: true }, 'B 自己的会话在 B 放行')
+        assert.deepEqual(probeAuth(b.layer, 'oc_a'), { authorized: false, restricted: true }, 'A 的会话不得在 B 放行')
+
+        // 装配后再改 A 的名单：只影响 A（每次调用重读，且没有跨项目缓存）
+        fs.writeFileSync(fileA, 'oc_a\noc_a2\n')
+        assert.deepEqual(probeAuth(a.layer, 'oc_a2'), { authorized: true, restricted: true }, 'A 的名单热更新可见')
+        assert.deepEqual(probeAuth(b.layer, 'oc_a2'), { authorized: false, restricted: true }, 'A 新增的条目不得泄漏到 B')
+        assert.deepEqual(probeAuth(b.layer, 'oc_b'), { authorized: true, restricted: true }, 'B 不受 A 改动影响')
+    } finally {
+        a.layer.teardown()
+        b.layer.teardown()
+    }
+})
+
+test('双项目隔离：相对 authorization.file 按各自项目根解析，读取互不串', () => {
+    const { rootA, rootB } = twoProjectRoots()
+    fs.writeFileSync(path.join(rootA, 'authz.txt'), '# 项目 A 自定义名单\noc_a\n')
+    fs.writeFileSync(path.join(rootB, 'authz.txt'), '# 项目 B 自定义名单\noc_b\n')
+    // 同一个相对路径，在两个项目里必须是两个不同的文件
+    const a = setupIn(rootA, { file: 'authz.txt' })
+    const b = setupIn(rootB, { file: 'authz.txt' })
+    try {
+        // AC-002：各读各的项目根下的 authz.txt
+        assert.deepEqual(probeAuth(a.layer, 'oc_a'), { authorized: true, restricted: true }, 'A 读 A 的 authz.txt')
+        assert.deepEqual(probeAuth(a.layer, 'oc_b'), { authorized: false, restricted: true }, 'B 的 authz.txt 内容不得在 A 生效')
+        assert.deepEqual(probeAuth(b.layer, 'oc_b'), { authorized: true, restricted: true }, 'B 读 B 的 authz.txt')
+        assert.deepEqual(probeAuth(b.layer, 'oc_a'), { authorized: false, restricted: true }, 'A 的 authz.txt 内容不得在 B 生效')
+
+        // 配置的 file 覆盖各项目的默认名单路径：默认文件写了也不生效
+        for (const root of [rootA, rootB]) {
+            const def = statePaths('probe', root).authorizedChats
+            fs.mkdirSync(path.dirname(def), { recursive: true })
+            fs.writeFileSync(def, 'oc_default\n')
+        }
+        assert.deepEqual(probeAuth(a.layer, 'oc_default'), { authorized: false, restricted: true }, 'A 的默认文件被 file 覆盖')
+        assert.deepEqual(probeAuth(b.layer, 'oc_default'), { authorized: false, restricted: true }, 'B 的默认文件被 file 覆盖')
+
+        // 只更新 B 的 authz.txt：B 变化、A 不变
+        fs.writeFileSync(path.join(rootB, 'authz.txt'), 'oc_b\noc_b2\n')
+        assert.deepEqual(probeAuth(b.layer, 'oc_b2'), { authorized: true, restricted: true }, 'B 的文件热更新可见')
+        assert.deepEqual(probeAuth(a.layer, 'oc_b2'), { authorized: false, restricted: true }, 'B 的文件更新不得泄漏到 A')
+    } finally {
+        a.layer.teardown()
+        b.layer.teardown()
+    }
+})
+
+test('双项目隔离：未配置授权且无文件时两个项目都不限制（authorized=true/restricted=false）', () => {
+    const { rootA, rootB } = twoProjectRoots()
+    const a = setupIn(rootA)
+    const b = setupIn(rootB)
+    try {
+        // AC-003（后半）：没有任何名单 = 历史行为，两个项目都放行
+        for (const [label, layer] of [['A', a.layer], ['B', b.layer]] as const) {
+            for (const chatId of ['oc_a', 'oc_b', 'oc_any']) {
+                assert.deepEqual(probeAuth(layer, chatId), { authorized: true, restricted: false }, `项目 ${label} 未配置授权：${chatId} 不受限`)
+            }
+        }
+    } finally {
+        a.layer.teardown()
+        b.layer.teardown()
+    }
+})
+
+test('双项目隔离：profile 级 authorization.chats 在两个项目里都生效（并集语义）', () => {
+    const { rootA, rootB } = twoProjectRoots()
+    // profile 级配置相同（同一份宿主配置），项目 A 另有自己的名单文件
+    const fileA = statePaths('probe', rootA).authorizedChats
+    fs.mkdirSync(path.dirname(fileA), { recursive: true })
+    fs.writeFileSync(fileA, 'oc_a\n')
+    const a = setupIn(rootA, { chats: ['oc_boss'] })
+    const b = setupIn(rootB, { chats: ['oc_boss'] })
+    try {
+        // AC-003（前半）：配置里的 chats 在两个项目里都生效
+        assert.deepEqual(probeAuth(a.layer, 'oc_boss'), { authorized: true, restricted: true }, 'A 项目生效')
+        assert.deepEqual(probeAuth(b.layer, 'oc_boss'), { authorized: true, restricted: true }, 'B 项目生效')
+        // 并集语义：A 的配置（oc_boss）∪ A 的文件（oc_a）；B 没有文件
+        assert.deepEqual(probeAuth(a.layer, 'oc_a'), { authorized: true, restricted: true }, 'A 配置与文件取并集')
+        assert.deepEqual(probeAuth(b.layer, 'oc_a'), { authorized: false, restricted: true }, 'A 的文件条目不得在 B 生效')
+        // 名单外会话在两个项目里都被拒绝
+        assert.deepEqual(probeAuth(a.layer, 'oc_other'), { authorized: false, restricted: true })
+        assert.deepEqual(probeAuth(b.layer, 'oc_other'), { authorized: false, restricted: true })
+    } finally {
+        a.layer.teardown()
+        b.layer.teardown()
+    }
+})
+
+// ---------------------------------------------------------------------------
 // 审批桥：未授权会话产生 rejected，且不询问、不发卡
 // ---------------------------------------------------------------------------
 
