@@ -39,7 +39,9 @@ const changelog = fs.readFileSync(path.join(root, 'CHANGELOG.md'), 'utf8')
 const upgrade = fs.readFileSync(path.join(root, 'UPGRADE.md'), 'utf8')
 
 /** 本版声明的 DSH 基线（devDependencies 精确锁定它，编译与测试都跑在它上面）。 */
-const BASELINE = '0.2.2-rc.4'
+const BASELINE = '0.3.0-rc.1'
+/** peer 声明必须同时覆盖 0.2.0 / 0.2.1 / 0.2.2 / 0.3.0 四条宿主线（我们用的 API 面在这四条线上都成立）。 */
+const PEER_RANGE = '^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1 || ^0.3.0-rc.1'
 const DSH_PEERS = ['@deepseek-ai/dsh-agent', '@deepseek-ai/dsh-llm', '@deepseek-ai/dsh-tools']
 
 /* ------------------------------------------------------------------ *
@@ -102,14 +104,15 @@ function satisfiesCaret(version: string, range: string): boolean {
     return true
 }
 
-test('peer 只声明 0.2.0 线（v0.2.0 起不再支持更早的宿主）', () => {
+test('peer 声明 0.2.x + 0.3.0 四条线（不再支持更早的宿主）', () => {
     for (const name of DSH_PEERS) {
-        assert.equal(pkg.peerDependencies[name], '^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1', `${name} 的 peer 必须显式覆盖 0.2.0-rc.x 与 0.2.1-rc.x`)
+        assert.equal(pkg.peerDependencies[name], PEER_RANGE, `${name} 的 peer 必须显式覆盖 0.2.0-rc.x / 0.2.1-rc.x / 0.2.2-rc.x / 0.3.0-rc.x`)
     }
     const joined = DSH_PEERS.map((n) => pkg.peerDependencies[n]).join(' ')
     assert.doesNotMatch(joined, /0\.1\.\d/, '不得再声明 0.1.x 线（本版明确不支持）')
     assert.equal(pkg.peerDependencies['@deepseek-ai/cordis'], '^4.0.2')
-    assert.equal(pkg.devDependencies['@deepseek-ai/cordis'], '4.1.0')
+    // 0.3.0 线要求 cordis ~4.2.0 —— 基线必须锁到 4.2.0，否则运行时装配不上。
+    assert.equal(pkg.devDependencies['@deepseek-ai/cordis'], '4.2.0')
 })
 
 test('peer 范围在语义上覆盖基线版本，且不覆盖已放弃的宿主线', () => {
@@ -119,15 +122,23 @@ test('peer 范围在语义上覆盖基线版本，且不覆盖已放弃的宿主
     // 基线本身必须被自己声明的 peer 范围覆盖 —— 否则宿主装得进去、插件却被版本闸门拒绝。
     assert.ok(satisfies(BASELINE), `peer 范围 ${range} 必须覆盖基线 ${BASELINE}`)
 
-    for (const version of ['0.2.0-rc.1', '0.2.0-rc.2', '0.2.1-rc.1', '0.2.1-rc.5', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2']) {
+    for (const version of ['0.2.0-rc.1', '0.2.0-rc.2', '0.2.1-rc.1', '0.2.1-rc.5', '0.2.2-rc.1', '0.2.2-rc.2', '0.2.2-rc.3', '0.2.2-rc.4', '0.2.2']) {
         assert.ok(satisfies(version), `peer 范围必须覆盖 ${version}`)
     }
-    for (const version of ['0.1.5-rc.1', '0.1.7-rc.2', '0.1.8', '0.2.3-rc.1', '0.3.0-rc.1']) {
-        assert.ok(!satisfies(version), `peer 范围不得覆盖 ${version}（0.1.x 已放弃；0.2.3/0.3.x 尚未核实）`)
+    // 0.3.0 线：基线是 rc.1（0.3.0-alpha.1 存在于 registry，但不在本守卫的覆盖范围）。
+    for (const version of ['0.3.0-rc.1']) {
+        assert.ok(satisfies(version), `peer 范围必须覆盖 0.3.0 线：${version}`)
+    }
+    for (const version of ['0.1.5-rc.1', '0.1.7-rc.2', '0.1.8', '0.2.3-rc.1', '0.3.1-rc.1', '0.4.0-rc.1']) {
+        assert.ok(!satisfies(version), `peer 范围不得覆盖 ${version}（0.1.x 已放弃；0.2.3 未核实；0.3.1/0.4.0 不在支持线）`)
     }
 
     // 预发布规则本身的回归：`^0.2.1-rc.1` 按 semver 不含 `0.2.2-rc.4`（跨 patch）。
     assert.ok(!satisfiesCaret('0.2.2-rc.4', '^0.2.1-rc.1'), 'semver #11：跨 patch 的预发布版不满足 caret 范围')
+    // 第四条线只放开 0.3.0：`^0.3.0-rc.1` 含 `0.3.0-rc.1`，不含同线更高 patch 的预发布。
+    assert.ok(satisfiesCaret('0.3.0-rc.1', '^0.3.0-rc.1'), '`^0.3.0-rc.1` 必须覆盖自身')
+    assert.ok(!satisfiesCaret('0.3.1-rc.1', '^0.3.0-rc.1'), 'semver #11：`^0.3.0-rc.1` 不含 0.3.1-rc.1')
+    assert.ok(!satisfiesCaret('0.4.0-rc.1', '^0.3.0-rc.1'), 'caret 上界是下一个 minor，0.4.0-rc.1 不满足')
 })
 
 test('devDependencies 与声明的基线一致（编译与测试跑在该基线上）', () => {
@@ -138,9 +149,11 @@ test('devDependencies 与声明的基线一致（编译与测试跑在该基线�
 
 test('README 声明了基线版本与卸载/旧线指引', () => {
     assert.match(readme, new RegExp(`v${BASELINE.replace(/\./g, '\\.')}`), 'README 顶部必须写明依赖基线')
-    // Since v0.3.x the peer range covers the 0.2.0 / 0.2.1 / 0.2.2 lines; the old
-    // "only 0.2.0 line" claim is no longer true and must not be asserted.
-    assert.match(readme, /0\.2\.0 \/ 0\.2\.1 \/ 0\.2\.2/, 'README 必须说明 peer 覆盖的三条宿主线')
+    // 适配 0.3.0-rc.1 起，peer 范围覆盖 0.2.0 / 0.2.1 / 0.2.2 / 0.3.0 四条线；
+    // 旧断言只认三条线（"only 0.2.0 line" 的说法已不成立，不得再断言）。
+    assert.match(readme, /0\.2\.0 \/ 0\.2\.1 \/ 0\.2\.2 \/ 0\.3\.0/, 'README 必须说明 peer 覆盖的四条宿主线')
+    // 0.3.0 线要求 cordis ~4.2.0：README 的基线文案必须跟着 devDependency 走。
+    assert.match(readme, /cordis@4\.2\.0/, 'README 顶部必须写明 cordis 4.2.0 基线')
     assert.match(readme, /v0\.1\.8/, 'README 必须指向旧宿主可用的最后版本线')
 })
 

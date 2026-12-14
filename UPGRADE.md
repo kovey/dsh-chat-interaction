@@ -24,13 +24,18 @@
 
 ## 谁需要升级到 v0.2.0
 
-> **前置条件：宿主必须先升到 DSH ≥ 0.2.0-rc.1；**0.2.1-rc.1/rc.2、0.2.2-rc.1 / rc.2 / rc.3 / rc.4 亦已核实并显式列入 peer**。** 本版 peer 声明为 `^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1`，
+> **前置条件：宿主必须先升到 DSH ≥ 0.2.0-rc.1；**0.2.1-rc.1/rc.2、0.2.2-rc.1 / rc.2 / rc.3 / rc.4
+> 与 **0.3.0-rc.1** 亦已核实并显式列入 peer**。** 当前 peer 声明为
+> `^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1 || ^0.3.0-rc.1`（0.2.0 / 0.2.1 / 0.2.2 / 0.3.0 四条线），
 > 在 0.1.5-rc.x / 0.1.7-rc.x 宿主上会被版本闸门以 `incompatible-version` 拒绝加载；
 > 那些宿主请继续使用 **v0.1.8**。
+> **0.3.0 宿主额外前提**：必须挂载根工具注册表 `@deepseek-ai/dsh-tool-registry-native`，
+> 否则插件注册的 `feishu_*` / `wecom_*` 工具对 agent 不可见（见下文「宿主升级到 0.3.0」）。
 
 | 你的情况 | 建议 |
 |---|---|
-| 宿主已是 **DSH 0.2.0-rc.x / 0.2.1-rc.x / 0.2.2-rc.1 ~ rc.4**（或 0.2.x 稳定版） | 升级到本版 —— 0.2.x 三条 rc 线均在 peer 范围内 |
+| 宿主已是 **DSH 0.3.0-rc.1** | 升级到本版 —— 0.3.0 线在 peer 范围内；**确认 profile 挂载了根工具注册表**（见下） |
+| 宿主已是 **DSH 0.2.0-rc.x / 0.2.1-rc.x / 0.2.2-rc.1 ~ rc.4**（或 0.2.x 稳定版） | 可直接用本版 —— 0.2.x 线仍在 peer 范围内（行为不变，无需迁移） |
 | 宿主仍是 0.1.5-rc.x / 0.1.7-rc.x | **留在 v0.1.8**；本版不会加载（peer 不满足） |
 | 用 `permission.bridgeHarnessApproval`（headless 24×7 审批桥） | 升到 ≥ v0.1.5（审批返回值契约修复），本版同样包含 |
 | 想让审批走 IM | ≥ v0.1.5 起支持（IM 审批 P0–P3） |
@@ -69,6 +74,35 @@ head -1 ~/.dsh/chat-interaction.log     # 期望: … dsh-chat-interaction v0.1.
 - **0.2.0 / 0.2.1 都没有包改名、也没有新的 manifest 字段要求**（`dsh.runtime` / `dsh.bundle` 不变）；
   它新增的实验包 `dsh-experimental-schedule-bundle` 与本插件无关。
 - **HMR 在 TUI / web profile 默认开启**（headless / sdk / acp 默认禁用）→ 插件会被热重载，见下一节。
+
+## 宿主升级到 DSH 0.3.0：必须挂载根工具注册表
+
+0.3.0 的 `dsh-tools` 把工具注册表改成**可组合**结构（`ToolRegistry` / `NativeToolRegistry`）：
+`ctx.tools.execute()` **只运行被选中根注册表里的条目**。因此宿主升到 0.3.0 时：
+
+1. **profile 的 bundles 必须包含根注册表 `@deepseek-ai/dsh-tool-registry-native`**
+   （官方组合包默认已含）。缺了它，插件照常打印 `dsh-chat-interaction ready`，
+   但 agent **看不到任何 `feishu_*` / `wecom_*` 工具**，表现为"插件在、工具不在"。
+2. **`cordis` 必须 ≥ 4.2.0**：0.3.0 的四个 dsh 包都声明 `cordis ~4.2.0`。
+   本插件 devDependencies 已锁 `cordis@4.2.0`；peer 声明 `^4.0.2` 仍满足 4.x。
+   profile 里若有其它插件把 cordis 钉在 4.1.x，宿主会装出两份 cordis
+   （`dsh --version` / `dsh plugin ... list` 可确认）。
+3. **`snapshotEvents()` 被标 `@deprecated`**（替代品是异步 `readEvents()`），
+   但**仍然可用**：本插件的会话事件适配层不 import 该类型（结构化鸭子类型），行为不变。
+   这是上游的迁移提示，不是运行时报错。
+4. **`dsh-llm` 删除了 `./brand` 与 `./api-key` 子路径导出**：若你的其它插件/脚本
+   `import ... from '@deepseek-ai/dsh-llm/brand'`，在 0.3.0 上会 `ERR_PACKAGE_PATH_NOT_EXPORTED`
+   （本插件未使用，不受影响）。
+
+自检（不启动宿主）：
+
+```sh
+# 根注册表是否在组合里（应能看到 tool-registry-native）
+dsh --profile <profile> --dump-config-schema | grep -A5 tool-registry-native
+
+# 插件版本与 cordis 版本
+dsh plugin --profile <profile> list | grep -E "chat-interaction|cordis"
+```
 
 ## 多项目下的状态位置（0.3.6 起统一到 `<项目>/.dsh/chat-interaction/`）
 
@@ -114,8 +148,8 @@ legacy 租约提示并等待其心跳过期，默认 90s）。
 ## 插件版本豁免（`dsh-plugin-manager`，0.1.7-rc.2 起）
 
 宿主按插件声明的 DSH peer 范围检查运行时版本；不匹配的插件会被拒绝加载（错误码
-`incompatible-version`，附未满足的 `peers`）。**本插件用范围 peer（`^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1`），
-在 0.2.0 线上天然通过，不需要豁免** —— 本节只用于"确有需要把某个插件跑在不匹配的宿主上"。
+`incompatible-version`，附未满足的 `peers`）。**本插件用范围 peer（`^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1 || ^0.3.0-rc.1`），
+在 0.2.x 与 0.3.0 线上天然通过，不需要豁免** —— 本节只用于"确有需要把某个插件跑在不匹配的宿主上"。
 
 ```sh
 # 1) 查看运行时版本与已有授权
@@ -161,7 +195,8 @@ dsh plugin --profile <profile> revoke-version <package@version> --dsh-version <r
 | **≥ 0.2.0** | **0.2.0-rc.1 及以后（含 rc.2）（0.2.x）** | 适配 DSH 0.2.0-rc.1：范围 peer、HMR-ready、豁免流程与新能力对接（旧宿主不再支持） |
 | 0.1.7 / 0.1.8 | 0.1.5-rc.x / 0.1.7-rc.x（含 rc.2） | 适配 rc.2；v0.1.8 把 rc.2 显式写入 peer（**0.1.x 宿主的最后可用版本线**） |
 | **v0.3.3+** | **0.2.0-rc.x / 0.2.1-rc.x / 0.2.2-rc.1+** | 适配 0.2.2-rc.1：agent 自持模型选择（`agent.model.select`）、cordis 4.1.0、`llm/models-updated` 缓存失效 |
-| **下一版（未发布）** | **0.2.0-rc.x / 0.2.1-rc.x / 0.2.2-rc.1 ~ rc.4+** | 适配 0.2.2-rc.4（经 rc.3）：逐包 diff **零接口变化**，仅新增 `LLM_FAILURE_CODES.CONTENT_REFUSED`（非 `retryChoice`，不接入）；依赖基线升到 rc.4，**无需改代码** |
+| **v0.4.0** | **0.2.0-rc.x / 0.2.1-rc.x / 0.2.2-rc.1 ~ rc.4+** | 适配 0.2.2-rc.4（经 rc.3）：逐包 diff **零接口变化**，仅新增 `LLM_FAILURE_CODES.CONTENT_REFUSED`（非 `retryChoice`，不接入）；依赖基线升到 rc.4，**无需改代码** |
+| **下一版（未发布，> v0.4.0）** | **0.2.0-rc.x / 0.2.1-rc.x / 0.2.2-rc.1 ~ rc.4+ / 0.3.0-rc.1** | 适配 0.3.0-rc.1：四包锁步 + **cordis 4.2.0**；逐包 diff 后**产品代码 0 改动**；peer 追加 `^0.3.0-rc.1`；**宿主必须挂载根工具注册表 `dsh-tool-registry-native`**，否则工具不可见 |
 | 0.1.6 | 0.1.5-rc.x / 0.1.7-rc.x | 同 0.1.5，且 `scripts/selfcheck.mjs` 随包分发（v0.1.5 的包里缺该脚本） |
 | 0.1.5 | 0.1.5-rc.x / 0.1.7-rc.x | IM 审批 P0–P3、审批契约修复（真的会放行）、HMR 信号处理器修复、模型目录守卫 |
 | 0.1.4 | 0.1.5-rc.x | 平台 SDK 随插件自动安装、工具输出 schema 对齐 |
@@ -182,11 +217,19 @@ dsh --profile <profile> --dump-config-schema | grep -A 30 chatInteraction
 
 ## 不兼容变更
 
-### v0.2.0：只支持 DSH 0.2.0 线（本版唯一的破坏性变更）
+### 下一版（未发布，适配 DSH 0.3.0-rc.1）：对插件使用方**无破坏性变更**
+
+- **peer 只加不减**：`^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1` → **`^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1 || ^0.3.0-rc.1`**。
+  0.2.x 宿主的行为与配置完全不变（不需要迁移），0.3.0 宿主开始被接受；0.1.x 仍被拒绝。
+- **产品代码零改动**：API.md 暴露的 `apiVersion` 契约、配置项、状态文件位置都没变。
+- 唯一需要动作的是**宿主侧**：升到 0.3.0 时确认挂载了根工具注册表
+  `@deepseek-ai/dsh-tool-registry-native`（见「宿主升级到 DSH 0.3.0」）；插件自身不提供、也不替代它。
+
+### v0.2.0：只支持 DSH 0.2.0 线（当时的破坏性变更）
 
 - `peerDependencies` 由 `^0.1.5-rc.1 || ^0.1.7-rc.1 || ^0.1.7-rc.2` 收窄为 **`^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1`**。
   在 0.1.5-rc.x / 0.1.7-rc.x 宿主上，v0.2.0 会被版本闸门以 `incompatible-version` 拒绝加载 ——
-  **那些宿主请继续使用 v0.1.8**（0.1.x 宿主的最后可用版本线）。
+  **那些宿主请继续使用 v0.1.8**（0.1.x 宿主的最后可用版本线）。后续版本又把 `^0.3.0-rc.1` 追加进 peer（只放宽、不再收窄）。
 - 推荐升级顺序：**先把 dsh 升到 ≥ 0.2.0-rc.1** → 再把本插件升到 v0.2.0。反过来做会让插件暂时不加载。
 
 ### 历史版本的行为修正（均已包含在 v0.2.0 中）

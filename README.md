@@ -4,11 +4,11 @@
 
 > 变更历史见 [CHANGELOG.md](CHANGELOG.md)；升级步骤与宿主注意事项见 [UPGRADE.md](UPGRADE.md)。
 >
-> **依赖基线：DSH v0.2.2-rc.4**（npm dist-tag `next` 指向它；`latest` 仍停在更早的 0.0.x/0.1.x 线，
+> **依赖基线：DSH v0.3.0-rc.1**（npm dist-tag `next` 指向它；`latest` 仍停在更早的 0.0.x/0.1.x 线，
 > 别用 `latest` 判断这条线的最新版）。
-> devDependencies 精确锁定 `@deepseek-ai/{dsh-agent,dsh-llm,dsh-tools,dsh-user-approval}@0.2.2-rc.4`
-> + `cordis@4.1.0`；peerDependencies 声明 **`^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1`** —— 覆盖
-> 0.2.0 / 0.2.1 / 0.2.2 三条线（0.2.1-rc.2 与 **0.2.2-rc.2 / rc.3 / rc.4** 均已核实）。需要 0.1.x 宿主请用 v0.1.8 及更早版本。
+> devDependencies 精确锁定 `@deepseek-ai/{dsh-agent,dsh-llm,dsh-tools,dsh-user-approval}@0.3.0-rc.1`
+> + `cordis@4.2.0`；peerDependencies 声明 **`^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1 || ^0.3.0-rc.1`** —— 覆盖
+> 0.2.0 / 0.2.1 / 0.2.2 / 0.3.0 四条线（0.2.1-rc.2、**0.2.2-rc.2 / rc.3 / rc.4** 与 **0.3.0-rc.1** 均已核实）。需要 0.1.x 宿主请用 v0.1.8 及更早版本。
 
 ```
 ┌─────────────────────────────┐          ┌──────────────────────────────────┐
@@ -39,11 +39,12 @@
 
 ### 1. 安装（挂进 DSH）
 
-前置：Node ≥ 18、pnpm、DSH 宿主 **≥ 0.2.0-rc.1**（0.2.0 / 0.2.1 / 0.2.2 三条 rc 线，基线 0.2.2-rc.4）；飞书/企业微信应用凭证（按需）。
+前置：Node ≥ 18、pnpm、DSH 宿主 **≥ 0.2.0-rc.1**（0.2.0 / 0.2.1 / 0.2.2 / 0.3.0 四条 rc 线，基线 0.3.0-rc.1）；飞书/企业微信应用凭证（按需）。
 
-**依赖对齐**：本包 `peerDependencies` 是 `@deepseek-ai/{dsh-agent,dsh-llm,dsh-tools}@^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1`
-+ `cordis@^4.0.2` —— 覆盖 0.2.0-rc.x、0.2.1-rc.x 与稳定版 0.2.x（不覆盖 0.3.x）；宿主装哪个都满足，
-pnpm 直接复用、不会装第二份（`dsh --version` 可确认宿主版本）。
+**依赖对齐**：本包 `peerDependencies` 是 `@deepseek-ai/{dsh-agent,dsh-llm,dsh-tools}@^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1 || ^0.3.0-rc.1`
++ `cordis@^4.0.2` —— 覆盖 0.2.0-rc.x、0.2.1-rc.x、0.2.2-rc.x、0.3.0-rc.x 与稳定版 0.2.x/0.3.x；
+宿主装哪条线都满足，pnpm 直接复用、不会装第二份（`dsh --version` 可确认宿主版本）。
+0.3.0 线要求 `cordis ~4.2.0`，本包基线也因此锁到 `cordis@4.2.0`（peer `^4.0.2` 同时覆盖 4.0.x ~ 4.x）。
 
 **平台 SDK 会自动安装**：飞书 `@larksuiteoapi/node-sdk` 与企微 `@wecom/crypto` 声明在
 `optionalDependencies`（不是 optional peer）—— 上面那条 `dsh plugin add` 会把它们一起装上，
@@ -635,9 +636,10 @@ headless profile 的 `channels.<渠道>.role` 设为 `listener`（启动即连�
 
 ## DSH 版本兼容性
 
-### 支持基线：DSH 0.2.x 线（0.2.0-rc.x、0.2.1-rc.x、0.2.2-rc.1 / rc.2 / rc.3 / rc.4 均已核实）
+### 支持基线：DSH 0.2.x + 0.3.0 线（0.2.0-rc.x、0.2.1-rc.x、0.2.2-rc.1 / rc.2 / rc.3 / rc.4、**0.3.0-rc.1** 均已核实）
 
-**破坏性说明**：v0.2.0 起，本插件只声明 `^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1` —— 在 0.1.5-rc.x / 0.1.7-rc.x 宿主上
+**破坏性说明**：v0.2.0 起，本插件不再支持 0.1.x；当前 peer 声明为
+`^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1 || ^0.3.0-rc.1` —— 在 0.1.5-rc.x / 0.1.7-rc.x 宿主上
 会因 peer 不满足而被插件版本闸门拒绝（`incompatible-version`）。需要旧宿主请继续用 **v0.1.8**。
 
 **逐项核实结论**（对照 0.1.7-rc.2 与 0.2.0-rc.1 的包内类型定义 + 真机启动）：
@@ -702,6 +704,48 @@ headless profile 的 `channels.<渠道>.role` 设为 `listener`（启动即连�
 - 实测：**254/254 测试通过**（`pnpm test`，含 dist 构建 + src/test 两套 strict typecheck；
   其中新增 1 条「peer 范围在语义上覆盖基线」守卫）；rc.4 上**未改任何源码**，
   只更新依赖、基线守卫与文档
+
+**0.2.2-rc.4 → 0.3.0-rc.1（已核实；逐包解包 tarball 做 `lib/types/*.d.ts` 全量对比 + 真机编译/测试）**：
+
+- **0.3.0 线上的全部版本**：`0.3.0-alpha.1`、`0.3.0-rc.1`（四个 dsh 包与 `dsh-tool-registry-native` 同步锁步；
+  npm dist-tag `next` 指向 rc.1）。上游还有 `0.2.2-rc.5`、`0.2.3-alpha.1 ~ alpha.4` 等中间版本，
+  本插件直接从 rc.4 跳到 rc.1，**不需要逐级升级**
+- **四包锁步 0.3.0-rc.1**，内部 DSH peer 全部钉到同一版本；`cordis` 要求 **`~4.1.0` → `~4.2.0`**
+  （本包基线随之锁到 `cordis@4.2.0`），`schemastery` `~3.19.0` → `~3.20.0`。
+  依赖图变化：`dsh-agent` 新增 `dsh-session-data` peer；`dsh-tools` 新增 `dsh-error` peer、
+  去掉 `dsh-brand` 直接依赖；`dsh-user-approval` 把 `dsh-brand` 从 peer 移到 dependencies
+- **顶层导出面向后兼容**（四个包 `lib/types/index.d.ts` 的 `export`/`declare` 行逐行对比）：
+  - `dsh-agent`：仅**新增** `CreateAgentFromDataOptions`（纯增量）；`origin` / `createFromData` 仍在
+  - `dsh-llm`：**移除** `./brand` 与 `./api-key` 两条子路径导出及 `assertUsableApiKey()`；
+    `message` 模块的构造器改为显式值导出（`createUserMessage()` 仍在，签名未变）
+  - `dsh-tools`：`ToolsService implements ToolRegistry`；`./executor` 子路径换成 `./registry`；
+    新增 `ToolStep` / `AgentToolRegistry` / `NativeToolRegistry`；**`ctx.tools.register()` 的第二参
+    `ToolRegistrationOptions` 被移除**（本插件本来就只传一个参数，无需改动）；
+    `defineTool()` / `validateJsonSchemaValue()` 不变
+  - `dsh-user-approval`：`lib/types/index.d.ts` **逐字节未变**（只有 `types.d.ts` 把 `ToolCallId` 的
+    import 从 `dsh-llm/brand` 改为 `dsh-llm/types`——上游跟随 brand 子路径删除做的自洽修改）
+  - 本插件真正 import 的符号：`createUserMessage`（dsh-llm）、`defineTool`（dsh-tools）、
+    `installModelSelection` / `Model` / `ModelSelection`（dsh-agent）、`Context`（cordis）——
+    **全部仍在且签名未变**
+- **cordis 4.2.0**：顶层导出零增删，但内部符号改名（`Service.config` → `Service.metadata`、
+  `resolveConfig` → `mergeIntercept` / `resolveIntercept`、`Context.root` 改为 symbol 键）。
+  本插件只用 `Context` 的公开接缝（`on` / `get` / `effect` / `provide` / `inject` / `Context.is`），
+  不碰这些静态符号 → **无需改动**；真实 Context 集成测试在 4.2.0 上全绿
+- **无破坏性影响、产品代码 0 改动**：两套 strict typecheck 通过、`pnpm test` 全绿（291/291），
+  只改依赖、基线守卫与文档
+- **⚠️ 宿主侧新增前提：必须挂载根工具注册表**。0.3.0 的 `dsh-tools` 引入可组合注册表
+  （`ToolRegistry` / `NativeToolRegistry`），`ctx.tools.execute()` **只运行被选中根注册表里的条目**。
+  宿主升级到 0.3.0 时，profile 的 bundles 必须包含 **`@deepseek-ai/dsh-tool-registry-native`**
+  （官方组合包里默认已含）；缺了它，插件照常 `ready`、但 agent **看不到任何 `feishu_*` / `wecom_*` 工具**。
+  这是**宿主组合问题**，不是插件代码问题 —— 本插件仍用 `ctx.tools.register(tool)` 单参注册。
+  自检：`dsh --profile <profile> --dump-config-schema | grep -A5 tool-registry-native`，
+  或看日志里有没有 `tool registry root` 相关条目
+- **会话事件读取**：`snapshotEvents()` 在 0.3.0 被标 `@deprecated`（"Existing logic may remain
+  unmigrated for now, but new calls are prohibited"），替代品是**异步** `readEvents()`。
+  本插件的适配层是结构化鸭子类型（不 import 该类型），**仍然可用**；本次**不迁移**
+  （迁移要把同步读取改成异步，属行为改动，另开任务）
+- 实测命令：`npx tsc -p tsconfig.json --noEmit` / `npx tsc -p tsconfig.test.json --noEmit` 均 exit 0，
+  `pnpm test` 291/291
 
 **0.2.0-rc.2 → 0.2.1-rc.2（已核实）**：cordis 4.0.4 → **4.0.5**（导出零增删）；依赖树新增 10 个包、
 移除 6 个（`dsh-hooks-claude-code` / `dsh-hooks-codex` / `dsh-webhook` / `dsh-webhook-github` /

@@ -5,6 +5,40 @@
 
 > 安装：`dsh plugin --profile <profile> add github:kovey/dsh-chat-interaction#<tag>`
 
+## [未发布]
+
+### 适配 DSH v0.3.0-rc.1（逐包解包对比 + 真机编译/测试）
+
+- **依赖基线**：`@deepseek-ai/{dsh-agent,dsh-llm,dsh-tools,dsh-user-approval}` `0.2.2-rc.4` → **`0.3.0-rc.1`**
+  （四包锁步）；`cordis` `4.1.0` → **`4.2.0`**（0.3.0 线要求 `~4.2.0`）。锁文件里**只有 `@deepseek-ai/*`
+  变化**，`typescript` / `@types/node` / 平台 SDK 等非 DSH 依赖版本零变动。
+- **peer**：`^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1` →
+  **`^0.2.0-rc.1 || ^0.2.1-rc.1 || ^0.2.2-rc.1 || ^0.3.0-rc.1`** —— 保留 0.2.x（本插件用的 API 面
+  在 0.2.x 与 0.3.0 两条线上都成立）；0.1.x 仍不支持。
+- **结论：无破坏性影响，产品代码 0 改动**。逐包对比 `lib/types/*.d.ts`：
+  `dsh-agent` 仅**新增** `CreateAgentFromDataOptions`（`origin` / `createFromData` 仍在）；
+  `dsh-llm` **删除** `./brand` 与 `./api-key` 子路径（本插件未 import，`createUserMessage` 签名未变）；
+  `dsh-tools` 的 `ctx.tools.register()` **去掉第二参** `ToolRegistrationOptions`（本插件只传单参，
+  `defineTool()` / `validateJsonSchemaValue()` 未变）；`dsh-user-approval` 的 `index.d.ts` **逐字节未变**。
+  本插件 import 的 `createUserMessage` / `defineTool` / `installModelSelection` / `Model` /
+  `ModelSelection` / `Context` 全部仍在。
+- **cordis 4.2.0**：顶层导出零增删，内部符号改名（`Service.config` → `Service.metadata`、
+  `resolveConfig` → `mergeIntercept` / `resolveIntercept`、`Context.root` 改为 symbol 键）；
+  本插件只用 `Context` 公开接缝（`on` / `get` / `effect` / `provide` / `inject` / `Context.is`），无需改动。
+- **⚠️ 宿主升级到 0.3.0 时必须同时挂载根工具注册表**（`@deepseek-ai/dsh-tool-registry-native`）：
+  0.3.0 的 `ctx.tools.execute()` 只运行**被选中根注册表**的条目。缺根注册表时插件照常 `ready`，
+  但 agent **看不到任何 `feishu_*` / `wecom_*` 工具** —— 属宿主组合问题，不是插件代码问题。
+- **未接入**（逐条评估）：`snapshotEvents()` 被标 `@deprecated`（替代为**异步** `readEvents()`）——
+  本插件的适配层是结构化鸭子类型，仍然可用；迁移需把同步读取改异步，属行为改动，另开任务。
+  `NativeToolRegistry` / `AgentToolRegistry` / `ToolStep` 等新注册表类型属宿主侧组合，插件继续用
+  `ctx.tools.register(tool)`；`CreateAgentFromDataOptions`（按数据创建子会话）与本插件无关。
+- **测试**：`pnpm test` 全绿（**291/291**）；`tsc -p tsconfig.json --noEmit` 与
+  `tsc -p tsconfig.test.json --noEmit` 通过。`test/host-baseline.test.ts` 守卫更新
+  （BASELINE `0.3.0-rc.1`、cordis devDep `4.2.0`、四段式 peer 字符串；负例补 `0.3.1-rc.1` /
+  `0.4.0-rc.1`，`0.3.0-rc.1` 转入正例）。
+- **文档**：README 依赖基线 / 兼容表 / 新章节「0.2.2-rc.4 → 0.3.0-rc.1」、UPGRADE 前置条件与
+  版本矩阵同步。
+
 ## [0.4.0] - 2026-12-08
 
 ### 修复 —— 未授权会话硬拒绝一切工具（含 allowlist 与 auto 模式）
