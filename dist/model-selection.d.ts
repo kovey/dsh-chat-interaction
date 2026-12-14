@@ -36,6 +36,10 @@ export declare class ModelSelectionManager {
     private readonly pollers;
     private readonly lastSeq;
     private readonly idlePolls;
+    /** True once the restore poller knows which events pre-date the override. */
+    private readonly baselineReady;
+    /** Agents with an async poll tick in flight (re-entrancy guard). */
+    private readonly polling;
     /** True while the poller waits for the scored turn to actually START. */
     private readonly awaitingTurnStart;
     /** Warn once per agent about a host without the model seam. */
@@ -59,6 +63,18 @@ export declare class ModelSelectionManager {
      * followup is queued behind another running turn.
      */
     override(agent: HarnessAgent, selection: ModelOverride | null): void;
+    /**
+     * Establish the baseline from the async accessor. Whatever is already in
+     * the log when the override is applied is never classified as "the scored
+     * turn ended" (same contract as the synchronous arm-time baseline).
+     */
+    private baselineAsync;
+    /**
+     * One restore-poll tick. Async because dsh 0.3 reads the session log
+     * through `readEvents()`; `polling` keeps a slow read from overlapping the
+     * next tick (which would double-count idle polls and restore twice).
+     */
+    private pollTurnEnd;
     /** Disarm one agent and restore its default route. */
     private restore;
     private stopPoller;

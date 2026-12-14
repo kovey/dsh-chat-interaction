@@ -249,6 +249,39 @@ test('retry honors the provider-requested delay (dsh 0.2.2-rc.2 providerRetryAft
     assert.ok(redeliveredAt - startedAt >= 60, `waited for the provider (got ${redeliveredAt - startedAt}ms)`)
 })
 
+test('retry redelivers with an ASYNC outcome probe (dsh 0.3 readEvents migration)', async () => {
+    const ch = new MockChannel()
+    // arm-time baseline call = null, then one retryable outcome — both awaited.
+    const probeResults: Array<{ kind: 'retryable-error' | 'settled' } | null> = [null, { kind: 'retryable-error' }]
+    let probes = 0
+    let redeliveries = 0
+    const hub = new InteractionHub({
+        ack: false,
+        retry: {
+            baseDelayMs: 10,
+            pollMs: 5,
+            maxAttempts: 3,
+            probe: async () => {
+                probes += 1
+                await sleep(1)
+                return probeResults.shift() ?? null
+            },
+        },
+        onFollowup: (msg, ctx) => {
+            if ((msg as InboundMessage & { __retryRedelivery?: boolean }).__retryRedelivery) {
+                redeliveries += 1
+                assert.match(ctx?.note || '', /自动重试/)
+            }
+            return true
+        },
+    })
+    hub.addChannel(ch)
+    await hub.dispatch(makeMsg({ messageId: 'r-async', text: '任务' }))
+    await sleep(60)
+    assert.equal(redeliveries, 1, 'an awaited probe outcome drives the redelivery')
+    assert.ok(probes >= 2, `the probe was polled (${probes})`)
+})
+
 test('retry exhaustion notifies the user', async () => {
     const ch = new MockChannel()
     const hub = new InteractionHub({

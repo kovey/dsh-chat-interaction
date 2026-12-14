@@ -26,7 +26,7 @@ import * as cordisRuntime from '@deepseek-ai/cordis';
 import { dshHome } from './state.js';
 import { log as defaultLog } from './log.js';
 import { ModelSelectionManager } from './model-selection.js';
-import { readSessionEvents } from './session-events.js';
+import { hasSyncSessionEvents, readSessionEvents, readSessionEventsAsync } from './session-events.js';
 import { formatInbound } from './prompt.js';
 /**
  * The cordis `Context` class, used only for its brand check (`Context.is`).
@@ -351,38 +351,59 @@ export class DshBridge {
      *    present are never classified, and concurrent cycles cannot steal
      *    each other's outcomes.
      *  - `probe()`: classify the newest turn/end appended AFTER the baseline.
-     *    Self-establishes the baseline on first use (direct callers).
+     *    Self-establishes the baseline on first use (direct callers). ASYNC:
+     *    dsh 0.3 reads the session log through the async `readEvents()`
+     *    accessor (`snapshotEvents()` is deprecated).
      *
-     * Reads the session log through the 0.1.5+ snapshotEvents accessor
-     * (see session-events.ts); the `turn/end` envelope and the
-     * `reason.kind === 'error'` + `reason.error.code` shape are unchanged
-     * in 0.1.5-rc.1, so the retryable-code classification carries over.
+     * The arm-time baseline stays SYNCHRONOUS on purpose: it must be fixed
+     * before any probe can classify. On a host that only offers the async
+     * accessor the baseline is fixed on the first probe read instead (that
+     * first snapshot is pre-existing and therefore never classified).
+     *
+     * The `turn/end` envelope and the `reason.kind === 'error'` +
+     * `reason.error.code` shape are unchanged in 0.3.0-rc.1, so the
+     * retryable-code classification carries over.
      */
     createOutcomeProbe(retryableCodes) {
         let lastSeq = -1;
         let established = false;
-        const readEvents = () => {
-            let session;
+        /** Only-async hosts: the baseline is fixed by the first async read. */
+        let pendingBaseline = false;
+        const sessionOf = () => {
             try {
-                session = this.pickRootAgent()?.session;
+                return this.pickRootAgent()?.session;
             }
             catch {
-                session = undefined;
+                return undefined;
             }
-            return readSessionEvents(session);
         };
         const baseline = () => {
             if (established)
                 return;
             established = true;
-            const events = readEvents();
+            const session = sessionOf();
+            if (!hasSyncSessionEvents(session)) {
+                // dsh 0.3+ hosts may expose only readEvents(); the first async
+                // read provides the baseline snapshot.
+                pendingBaseline = typeof session?.readEvents === 'function';
+                return;
+            }
+            const events = readSessionEvents(session);
             if (events.length)
                 lastSeq = events[events.length - 1].seq ?? 0;
         };
-        const probe = () => {
+        const probe = async () => {
             if (!established)
                 baseline();
-            const events = readEvents();
+            const events = await readSessionEventsAsync(sessionOf());
+            if (pendingBaseline) {
+                // Whatever already existed when the cycle was armed is the
+                // baseline — never classified as this cycle's outcome.
+                pendingBaseline = false;
+                if (events.length)
+                    lastSeq = events[events.length - 1].seq ?? 0;
+                return null;
+            }
             if (events.length === 0)
                 return null;
             let outcome = null;

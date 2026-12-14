@@ -30,10 +30,11 @@ import type { ChannelAdapter } from './channel.js'
 import { PendingStore } from './pending.js'
 import { askViaChannel, resolveContainedPath, setupAuthorization } from './approval.js'
 import { commandRegistryOf, createChatApi } from './api.js'
-import { clearModelCatalogCache } from './model-catalog.js'
+import { clearModelCatalogCache, clearServiceVerdicts } from './model-catalog.js'
 import type { ChatInteractionApi, ResolvedTarget } from './api.js'
 import { applyScoreConfig, createScorer, resolveScoringConfig } from './scoring.js'
-import { readModelCatalog, reportDropped, sanitizeModelOverride } from './model-catalog.js'
+import { readModelCatalog, reportDropped, sanitizeModelOverride, verifyModelsWithService } from './model-catalog.js'
+import type { ModelCatalog, ModelCatalogService, ModelCheckTarget } from './model-catalog.js'
 import type { ResolvedScoringConfig, ScoringConfig } from './scoring.js'
 import { createRouter, resolveRouterConfig } from './router.js'
 import type { RouterConfig } from './router.js'
@@ -398,6 +399,61 @@ export function apply(ctx: HarnessContext | CordisContextLike, config: PluginCon
     }
 }
 
+/**
+ * The host's own model-catalog service (`ctx.get('llm').isModelInCatalog`).
+ * Every access is guarded: a context without `get`, an inject-scoped context
+ * that refuses unknown reads, and an `llm` service without the method all
+ * degrade to `undefined` (→ settings.yaml keeps deciding).
+ */
+function modelCatalogServiceOf(ctx: HarnessContext | CordisContextLike): ModelCatalogService | undefined {
+    try {
+        const get = (ctx as CordisContextLike).get
+        if (typeof get !== 'function') return undefined
+        const llm = get.call(ctx, 'llm') as { isModelInCatalog?: unknown } | undefined
+        if (!llm || typeof llm.isModelInCatalog !== 'function') return undefined
+        return llm as unknown as ModelCatalogService
+    } catch {
+        return undefined
+    }
+}
+
+/**
+ * provider+model pairs worth asking the host service about — the models this
+ * plugin's configuration would actually route a turn to.
+ *
+ * Level models pair with their configured provider; the evaluator/router/
+ * agent-default models carry no provider in config, so they are paired with the
+ * host's default provider (the one an agent turn uses). A pair missing either
+ * side is skipped: the service cannot verify a provider-less model.
+ */
+function modelCheckTargets(
+    scoring: Pick<ResolvedScoringConfig, 'enabled' | 'model' | 'models' | 'providers'>,
+    router: { enabled: boolean; model: string } | undefined,
+    catalog: ModelCatalog | null
+): ModelCheckTarget[] {
+    const targets: ModelCheckTarget[] = []
+    const seen = new Set<string>()
+    const add = (provider: string | undefined, model: string | undefined): void => {
+        const p = String(provider || '').trim()
+        const m = String(model || '').trim()
+        if (!p || !m) return
+        const key = `${p}|${m}`
+        if (seen.has(key)) return
+        seen.add(key)
+        targets.push({ provider: p, model: m })
+    }
+    const fallbackProvider = catalog?.provider
+    if (scoring.enabled) {
+        for (const level of ['low', 'medium', 'high'] as const) {
+            add(scoring.providers[level] || fallbackProvider, scoring.models[level])
+        }
+        add(fallbackProvider, scoring.model) // evaluation model
+    }
+    if (router && router.enabled) add(fallbackProvider, router.model)
+    add(catalog?.provider, catalog?.defaultModel) // the host's agent-default model
+    return targets
+}
+
 function applyInner(
     ctx: HarnessContext | CordisContextLike,
     config: PluginConfig,
@@ -670,6 +726,40 @@ function applyInner(
         log('info', `router enabled (model=${routerCfg.model}, autoReply=${routerCfg.autoReply})`)
     }
 
+    // ---- host model-catalog service (background, never blocks apply) -------
+    // dsh exposes `ctx.get('llm').isModelInCatalog(provider, model)` (async) —
+    // the authoritative catalog. The routing guards are synchronous, so the
+    // verdicts are cached here (model-catalog.ts) and consulted by
+    // sanitizeModelOverride()/isModelAvailable(); settings.yaml stays the
+    // fallback whenever no verdict exists.
+    const catalogService = modelCatalogServiceOf(ctx)
+    /**
+     * Ask the host service for the configured models and cache the verdicts.
+     * Fire-and-forget by design: a slow, missing or throwing service only means
+     * "no verdict", never a delayed/failed startup.
+     */
+    const refreshServiceVerdicts = (): void => {
+        if (!catalogService) return
+        const targets = modelCheckTargets(scoring, routerCfg, readModelCatalog())
+        if (targets.length === 0) return
+        void (async () => {
+            try {
+                const result = await verifyModelsWithService(catalogService, targets, config.log || log)
+                log(
+                    'info',
+                    `model catalog: host service verified ${result.checked}/${targets.length} model(s)` +
+                    (result.failed ? `, ${result.failed} failed` : '') +
+                    (result.skipped ? `, ${result.skipped} without verdict` : '')
+                )
+            } catch (e) {
+                try {
+                    log('warn', 'model catalog: host service verification skipped:', (e as Error)?.message || String(e))
+                } catch { /* logging must never throw */ }
+            }
+        })()
+    }
+    refreshServiceVerdicts()
+
     // ---- channel lease (heartbeat takeover between service and TUI) --------
     const channelEntriesCfg = (config.channels || {}) as Record<string, ChannelEntryConfig | undefined>
     const serviceMode = Object.values(channelEntriesCfg).some((c) => c?.role === 'listener')
@@ -838,8 +928,12 @@ function applyInner(
 
     // dsh 0.2.2: the host announces model-catalog reloads; drop our guard cache so a
     // model added/removed in settings.yaml takes effect without waiting for the TTL.
+    // Service verdicts are dropped too: a verdict cached against the PREVIOUS
+    // catalog must not override the refreshed one (they are re-verified below).
     harness.on?.('llm/models-updated', () => {
         clearModelCatalogCache()
+        clearServiceVerdicts()
+        refreshServiceVerdicts()
         log('info', 'model catalog cache cleared (llm/models-updated)')
     })
 

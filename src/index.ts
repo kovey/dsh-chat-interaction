@@ -113,8 +113,8 @@ export type { AcquireResult, InstanceRole, LeaseOptions, LeaseState } from './le
 export { PendingStore } from './pending.js'
 export type { PendingEntry, PendingStoreOptions } from './pending.js'
 
-// session-event access adapter (dsh 0.1.5+ snapshotEvents / legacy events)
-export { hasSessionEvents, readSessionEvents } from './session-events.js'
+// session-event access adapter (dsh 0.3+ async readEvents / 0.1.5+ snapshotEvents / legacy events)
+export { hasSessionEvents, hasSyncSessionEvents, readSessionEvents, readSessionEventsAsync } from './session-events.js'
 export type { SessionEventLike, SessionEventsSource } from './session-events.js'
 
 // model catalog guard (never route to a non-existent model)
@@ -122,14 +122,26 @@ export {
     ALLOWED_REASONING_EFFORTS,
     clearModelCatalogCache,
     clearModelWarnings,
+    clearServiceVerdicts,
     isModelAvailable,
     parseSettingsCatalog,
     readModelCatalog,
     reportDropped,
     sanitizeModelOverride,
+    serviceVerdict,
+    serviceVerdictAnyProvider,
+    setServiceVerdict,
+    verifyModelsWithService,
     warnOnce,
 } from './model-catalog.js'
-export type { ModelCatalog, ReadCatalogOptions, SanitizeInput, SanitizeResult } from './model-catalog.js'
+export type {
+    ModelCatalog,
+    ModelCatalogService,
+    ModelCheckTarget,
+    ReadCatalogOptions,
+    SanitizeInput,
+    SanitizeResult,
+} from './model-catalog.js'
 
 // message scoring → model routing
 export {

@@ -14,6 +14,8 @@ export class RetryGuard {
     cycles = new Map();
     poller = null;
     armSeq = 0;
+    /** True while one poll tick is awaiting its (possibly async) probe. */
+    polling = false;
     constructor(opts, deps) {
         const { probe, establishBaseline, ...rest } = opts || {};
         this.opts = { ...DEFAULTS, ...rest };
@@ -57,8 +59,10 @@ export class RetryGuard {
         try {
             if (this.establishBaseline)
                 this.establishBaseline();
+            // Direct-probe users: the first probe call self-establishes its
+            // baseline synchronously (the awaited read happens after that).
             else
-                this.probe?.(); // direct-probe users: first call self-establishes
+                void this.readOutcome();
         }
         catch { /* best effort */ }
         this.cycles.set(this.keyOf(msg), { msg, note, failures: 0, timer: null });
@@ -97,11 +101,43 @@ export class RetryGuard {
         if (this.poller || this.cycles.size === 0)
             return;
         this.poller = setInterval(() => {
+            // Async now (the outcome probe may await `session.readEvents()`);
+            // `pollOnce` guards against overlapping ticks.
+            void this.pollOnce();
+        }, this.opts.pollMs);
+        if (typeof this.poller.unref === 'function')
+            this.poller.unref();
+    }
+    /**
+     * Await one probe observation. A probe that throws (or a rejected promise)
+     * means "nothing known this round" — it must never stop the poller.
+     */
+    async readOutcome() {
+        if (!this.probe)
+            return null;
+        try {
+            return (await this.probe()) ?? null;
+        }
+        catch {
+            return null;
+        }
+    }
+    /**
+     * One poll tick. Async because the outcome probe may read the session log
+     * through dsh 0.3's `readEvents()`. `polling` keeps a slow probe from
+     * overlapping the next interval tick (which would double-count failures or
+     * schedule two redeliveries for one cycle).
+     */
+    async pollOnce() {
+        if (this.polling)
+            return;
+        this.polling = true;
+        try {
             if (this.cycles.size === 0) {
                 this.stopPoller();
                 return;
             }
-            const outcome = this.probe ? this.probe() : null;
+            const outcome = await this.readOutcome();
             if (outcome?.kind === 'settled') {
                 this.resetAll('turn settled');
                 return;
@@ -142,9 +178,10 @@ export class RetryGuard {
             }
             if (this.cycles.size === 0)
                 this.stopPoller();
-        }, this.opts.pollMs);
-        if (typeof this.poller.unref === 'function')
-            this.poller.unref();
+        }
+        finally {
+            this.polling = false;
+        }
     }
     /** True when at least one cycle is armed. */
     get active() {

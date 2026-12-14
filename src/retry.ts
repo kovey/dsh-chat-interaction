@@ -26,7 +26,12 @@ export interface RetryObservation {
     retryAfterMs?: number
 }
 
-export type OutcomeProbe = () => RetryObservation | null
+/**
+ * Polled outcome probe. Synchronous probes keep working unchanged; a probe may
+ * also return a Promise (dsh 0.3+ reads the session log through the async
+ * `readEvents()` accessor — see `harness.createOutcomeProbe`).
+ */
+export type OutcomeProbe = () => RetryObservation | null | Promise<RetryObservation | null>
 
 export interface RetryOptions {
     /** Total attempts including the first delivery. */
@@ -90,6 +95,8 @@ export class RetryGuard {
     private cycles = new Map<string, Cycle>()
     private poller: NodeJS.Timeout | null = null
     private armSeq = 0
+    /** True while one poll tick is awaiting its (possibly async) probe. */
+    private polling = false
 
     constructor(opts: RetryOptions | undefined, deps: RetryDeps) {
         const { probe, establishBaseline, ...rest } = opts || {}
@@ -136,7 +143,9 @@ export class RetryGuard {
     arm(msg: InboundMessage, note?: string): void {
         try {
             if (this.establishBaseline) this.establishBaseline()
-            else this.probe?.() // direct-probe users: first call self-establishes
+            // Direct-probe users: the first probe call self-establishes its
+            // baseline synchronously (the awaited read happens after that).
+            else void this.readOutcome()
         } catch { /* best effort */ }
         this.cycles.set(this.keyOf(msg), { msg, note, failures: 0, timer: null })
         this.ensurePoller()
@@ -173,11 +182,41 @@ export class RetryGuard {
     private ensurePoller(): void {
         if (this.poller || this.cycles.size === 0) return
         this.poller = setInterval(() => {
+            // Async now (the outcome probe may await `session.readEvents()`);
+            // `pollOnce` guards against overlapping ticks.
+            void this.pollOnce()
+        }, this.opts.pollMs)
+        if (typeof this.poller.unref === 'function') this.poller.unref()
+    }
+
+    /**
+     * Await one probe observation. A probe that throws (or a rejected promise)
+     * means "nothing known this round" — it must never stop the poller.
+     */
+    private async readOutcome(): Promise<RetryObservation | null> {
+        if (!this.probe) return null
+        try {
+            return (await this.probe()) ?? null
+        } catch {
+            return null
+        }
+    }
+
+    /**
+     * One poll tick. Async because the outcome probe may read the session log
+     * through dsh 0.3's `readEvents()`. `polling` keeps a slow probe from
+     * overlapping the next interval tick (which would double-count failures or
+     * schedule two redeliveries for one cycle).
+     */
+    private async pollOnce(): Promise<void> {
+        if (this.polling) return
+        this.polling = true
+        try {
             if (this.cycles.size === 0) {
                 this.stopPoller()
                 return
             }
-            const outcome = this.probe ? this.probe() : null
+            const outcome = await this.readOutcome()
             if (outcome?.kind === 'settled') {
                 this.resetAll('turn settled')
                 return
@@ -216,8 +255,9 @@ export class RetryGuard {
                 if (typeof e.timer.unref === 'function') e.timer.unref()
             }
             if (this.cycles.size === 0) this.stopPoller()
-        }, this.opts.pollMs)
-        if (typeof this.poller.unref === 'function') this.poller.unref()
+        } finally {
+            this.polling = false
+        }
     }
 
     /** True when at least one cycle is armed. */

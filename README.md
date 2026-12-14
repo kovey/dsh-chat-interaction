@@ -513,6 +513,26 @@ class DingChannel extends BaseChannel {
 - **重投复用评分**：模型失败重投同一消息时不重复打分，复用缓存结论。
 - 关闭：`scoring: { enabled: false }`。
 
+### 模型目录守卫（不把回合路由到不存在的模型）
+
+配置里的模型 id 写错（例如 `models.high: deepseek-reasoner` 而宿主并没有这个模型）时，回合会被路由到
+一个**不存在**的模型上，之后每次请求都失败、还被重投守卫整轮重投 —— 一个配置笔误烧掉整个重试预算。
+`model-catalog.ts` 因此给所有模型覆盖加了一道**可用性判定**，顺序是：
+
+1. **宿主服务裁决优先**：`apply()` 时若 `ctx.get('llm')?.isModelInCatalog` 是函数，就在**后台**
+   （fire-and-forget，绝阻塞启动）对配置中会用到的 provider+model 逐个调用
+   `await llm.isModelInCatalog(provider, model)`，结论缓存在进程内（key = `provider|model`）。
+   校验范围：`scoring.models`/`providers`（low/medium/high）、`scoring.model`（评估模型）、
+   `router.model`、宿主 `agent-default-model`；**provider 缺失的模型跳过**（服务需要 provider+model）。
+   服务异常/未返回 → 只记日志，不产生结论。
+2. **未裁决时回退 `~/.dsh/settings.yaml`**：解析宿主声明的模型清单与默认模型（60s 缓存）。
+   `settings.yaml` 不认识的 model → 丢弃覆盖（连同 provider/effort）；文件缺失/不可解析 → **无意见**，
+   一切照旧（这是历史行为）。
+3. 服务裁决为 `false` → 视为不可用（**即使 settings.yaml 里有**）；为 `true` → 直接可用
+   （**即使 settings.yaml 里没有**）；effort 只接受 `off | low | high | max`。
+
+所有判定都是"尽力而为"：读文件/问服务失败只会退化到"无意见"，绝不阻断模型路由或消息投递。
+
 ## 插件自治路由 (router)
 
 `router.ts` 把 dsh-feishu 的"插件自治"行为内置进来（默认开启，可用 `router: { enabled: false }` 关闭）：不是每条消息都惊动 agent。
@@ -742,10 +762,14 @@ headless profile 的 `channels.<渠道>.role` 设为 `listener`（启动即连�
   或看日志里有没有 `tool registry root` 相关条目
 - **会话事件读取**：`snapshotEvents()` 在 0.3.0 被标 `@deprecated`（"Existing logic may remain
   unmigrated for now, but new calls are prohibited"），替代品是**异步** `readEvents()`。
-  本插件的适配层是结构化鸭子类型（不 import 该类型），**仍然可用**；本次**不迁移**
-  （迁移要把同步读取改成异步，属行为改动，另开任务）
+  **已迁移**（见 CHANGELOG `[未发布]`）：`session-events.ts` 的 `readSessionEventsAsync()` 优先
+  `await session.readEvents()`，重投守卫的 outcome probe 与打分回合的结束恢复都走它；
+  旧宿主回退 `snapshotEvents()` / 旧 `events` 数组（`readEvents` 抛错也回退、绝不抛）。
+  轮询器（RetryGuard / ModelSelectionManager）改为 async 且带 in-flight 防重入。
+  只有一处仍**同步**读：arm 时固定 baseline（只记录 `lastSeq`，必须早于第一次轮询；
+  仅 `readEvents`-only 宿主改为首次异步读时固定 baseline，已存在事件永不被当成本轮结果）
 - 实测命令：`npx tsc -p tsconfig.json --noEmit` / `npx tsc -p tsconfig.test.json --noEmit` 均 exit 0，
-  `pnpm test` 291/291
+  `pnpm test` 291/291（0.3.0-rc.1 验收时；异步迁移后的用例数见 CHANGELOG `[未发布]`）
 
 **0.2.0-rc.2 → 0.2.1-rc.2（已核实）**：cordis 4.0.4 → **4.0.5**（导出零增删）；依赖树新增 10 个包、
 移除 6 个（`dsh-hooks-claude-code` / `dsh-hooks-codex` / `dsh-webhook` / `dsh-webhook-github` /
@@ -909,7 +933,8 @@ src/
   router.ts           插件自治: 命令执行/确认解析/闲聊直答/任务连续性 + 自动发卡 + 安全层
   lease.ts            渠道租约: 心跳接管（service ⇄ interactive 抢占/让位/自动重连）
   scoring.ts          消息打分: RuleScorer + ModelScorer + 档位→模型映射
-  session-events.ts   会话事件适配: 0.1.5+ snapshotEvents() / 旧 events 数组
+  model-catalog.ts    模型目录守卫: 宿主 isModelInCatalog 服务裁决缓存 + settings.yaml 回退
+  session-events.ts   会话事件适配: 0.3+ 异步 readEvents() / 0.1.5+ snapshotEvents() / 旧 events 数组
   retry.ts            模型失败重投守卫（指数退避 + 成功证据清零）
   approval.ts         审批门: evaluateGate/parseAnswer + tools/pre-execute 瀑布
   pending.ts          插件待确认问题存储（TTL，按渠道分目录）

@@ -20,7 +20,7 @@
  * @module dsh-chat-interaction/model-selection
  */
 import { installModelSelection } from '@deepseek-ai/dsh-agent';
-import { hasSessionEvents, readSessionEvents } from './session-events.js';
+import { hasSessionEvents, hasSyncSessionEvents, readSessionEvents, readSessionEventsAsync } from './session-events.js';
 import { log as defaultLog } from './log.js';
 /** The efforts the official model catalog accepts. */
 const EFFORTS = new Set(['off', 'low', 'high', 'max']);
@@ -40,6 +40,10 @@ export class ModelSelectionManager {
     pollers = new Map();
     lastSeq = new Map();
     idlePolls = new Map();
+    /** True once the restore poller knows which events pre-date the override. */
+    baselineReady = new Map();
+    /** Agents with an async poll tick in flight (re-entrancy guard). */
+    polling = new Set();
     /** True while the poller waits for the scored turn to actually START. */
     awaitingTurnStart = new Map();
     /** Warn once per agent about a host without the model seam. */
@@ -140,18 +144,71 @@ export class ModelSelectionManager {
         this.armed.add(agent.id);
         if (!this.restoreOnTurnEnd || !hasSessionEvents(agent.session))
             return;
-        // dsh 0.1.5+: the session log is read through snapshotEvents()
-        // (legacy `events` arrays of ≤0.1.2 hosts also work — see session-events.ts).
-        const events = readSessionEvents(agent.session);
-        this.lastSeq.set(agent.id, events.length ? events[events.length - 1].seq ?? 0 : -1);
+        // dsh 0.3+: the session log is read through the ASYNC readEvents()
+        // accessor (`snapshotEvents()` is deprecated); legacy hosts keep the
+        // synchronous snapshotEvents/events read — see session-events.ts.
+        const session = agent.session;
         this.idlePolls.set(agent.id, 0);
         this.awaitingTurnStart.set(agent.id, true);
+        if (hasSyncSessionEvents(session)) {
+            const events = readSessionEvents(session);
+            this.lastSeq.set(agent.id, events.length ? events[events.length - 1].seq ?? 0 : -1);
+            this.baselineReady.set(agent.id, true);
+        }
+        else {
+            // Only the async accessor exists: fix the baseline on the first
+            // async read (immediately below, not one poll interval later).
+            this.lastSeq.set(agent.id, -1);
+            this.baselineReady.set(agent.id, false);
+            void this.baselineAsync(agent);
+        }
         const timer = setInterval(() => {
+            // Async now (readEvents); `pollTurnEnd` guards against overlap.
+            void this.pollTurnEnd(agent);
+        }, this.restorePollMs);
+        if (typeof timer.unref === 'function')
+            timer.unref();
+        this.pollers.set(agent.id, timer);
+    }
+    /**
+     * Establish the baseline from the async accessor. Whatever is already in
+     * the log when the override is applied is never classified as "the scored
+     * turn ended" (same contract as the synchronous arm-time baseline).
+     */
+    async baselineAsync(agent) {
+        try {
+            const events = await readSessionEventsAsync(agent.session);
+            if (!this.armed.has(agent.id) || this.baselineReady.get(agent.id))
+                return;
+            this.baselineReady.set(agent.id, true);
+            this.lastSeq.set(agent.id, events.length ? events[events.length - 1].seq ?? -1 : -1);
+        }
+        catch { /* best effort */ }
+    }
+    /**
+     * One restore-poll tick. Async because dsh 0.3 reads the session log
+     * through `readEvents()`; `polling` keeps a slow read from overlapping the
+     * next tick (which would double-count idle polls and restore twice).
+     */
+    async pollTurnEnd(agent) {
+        if (this.polling.has(agent.id))
+            return;
+        this.polling.add(agent.id);
+        try {
             if (!this.armed.has(agent.id)) {
                 this.stopPoller(agent.id);
                 return;
             }
-            const evs = readSessionEvents(agent.session);
+            const evs = await readSessionEventsAsync(agent.session);
+            if (!this.armed.has(agent.id))
+                return; // disarmed while reading
+            if (!this.baselineReady.get(agent.id)) {
+                // First readable snapshot IS the baseline: pre-existing events
+                // are never classified (the scored turn starts AFTER it).
+                this.baselineReady.set(agent.id, true);
+                this.lastSeq.set(agent.id, evs.length ? evs[evs.length - 1].seq ?? -1 : -1);
+                return;
+            }
             let sawEnd = false;
             let waitingStart = this.awaitingTurnStart.get(agent.id) !== false;
             if (evs.length) {
@@ -183,10 +240,10 @@ export class ModelSelectionManager {
                 this.restore(agent.id);
                 this.stopPoller(agent.id);
             }
-        }, this.restorePollMs);
-        if (typeof timer.unref === 'function')
-            timer.unref();
-        this.pollers.set(agent.id, timer);
+        }
+        finally {
+            this.polling.delete(agent.id);
+        }
     }
     /** Disarm one agent and restore its default route. */
     restore(agentId) {
@@ -230,6 +287,8 @@ export class ModelSelectionManager {
         this.warned.clear();
         this.lastSeq.clear();
         this.idlePolls.clear();
+        this.baselineReady.clear();
+        this.polling.clear();
         this.awaitingTurnStart.clear();
     }
 }

@@ -5,6 +5,51 @@
 
 > 安装：`dsh plugin --profile <profile> add github:kovey/dsh-chat-interaction#<tag>`
 
+## [未发布]
+
+### 技术债迁移 —— 会话事件改异步 `readEvents()` + 模型目录改用宿主服务裁决
+
+- **会话事件读取迁移到异步 `readEvents()`**（`src/session-events.ts`）：
+  - `SessionEventsSource` 新增 `readEvents?(fromSeq?, toSeqExclusive?): Promise<readonly SessionEventLike[]>`；
+  - 新增 `readSessionEventsAsync(session)`：**优先** `await session.readEvents()`，失败/抛错回退到
+    同步 `readSessionEvents()`（`snapshotEvents()` / 旧 `events` 数组），**绝不抛**；
+  - `hasSessionEvents()` 把 `readEvents` 也算作可用事件源；新增 `hasSyncSessionEvents()` 供需要
+    arm-time baseline 的调用方判断能否同步读；同步 `readSessionEvents()` 保留（旧宿主 / baseline 用），
+    注释标注新代码请用 async 版本。
+- **轮询器 async 化 + 防重入**：
+  - `src/retry.ts`：`OutcomeProbe` 允许返回 `Promise`；`setInterval` 回调改 `void this.pollOnce()`，
+    `pollOnce` 为 async 并带 `polling` in-flight 防重入（`try/finally` 复位）；resetAll / 失败计数 /
+    退避调度逻辑不变。
+  - `src/harness.ts`：`createOutcomeProbe()` 的 `probe` 改为 async（内部 `await readSessionEventsAsync`），
+    `baseline()` 保持同步语义（arm 时固定 `lastSeq`；仅 `readEvents`-only 宿主由首次异步读固定 baseline，
+    已存在事件永不被当成"本轮结果"）。
+  - `src/model-selection.ts`：打分回合结束恢复的 `setInterval` 回调改 async（每 agent in-flight 防重入），
+    改用 `readSessionEventsAsync()`；异步能力缺失时首次异步读即 baseline；其余 timer / idle 安全兜底 /
+    restoreOnTurnEnd 语义不变。
+  - **回退语义**：`readEvents` 存在时**不再调用**被弃用的 `snapshotEvents()`（仅 arm-time baseline 可能
+    同步读一次）；仅提供 `snapshotEvents`/`events` 的旧宿主行为与之前完全一致；`readEvents` 抛错回退
+    同步读、仍失败则返回 `[]`，调用方不会收到 rejection。
+- **模型目录改为"宿主服务裁决优先，settings.yaml 回退"**（`src/model-catalog.ts`、`src/plugin.ts`）：
+  - 新增进程内裁决缓存 `setServiceVerdict(provider, model, ok)` / `serviceVerdict(provider, model)` /
+    `clearServiceVerdicts()`（key = `provider|model`）；`sanitizeModelOverride()` 与
+    `isModelAvailable()` **先看服务裁决**：`false` → 不可用（即使 settings.yaml 有），`true` → 可用
+    （即使 settings.yaml 没有），无裁决 → 原 settings.yaml 逻辑（行为与之前一致）。
+  - `apply()` 时若 `ctx.get('llm')?.isModelInCatalog` 是函数，**后台**（fire-and-forget，同步返回、
+    绝不阻塞启动）对配置中会用到的 provider+model 调用 `await llm.isModelInCatalog(provider, model)`：
+    `scoring.models`/`providers`（各档位）、`scoring.model`（评估模型）、`router.model`、
+    宿主 `agent-default-model`；provider 缺失的模型跳过（服务需要 provider+model）。服务缺失/抛错/
+    非布尔返回 → 只记日志、不产生裁决，settings.yaml 继续裁决；服务慢只会让裁决晚到，不影响启动。
+  - **回退语义**：服务不可用或尚未返回时行为与迁移前完全一致（settings.yaml 60s 缓存解析；
+    文件缺失/不可解析 = 无意见，全部放行）；effort 校验（`off|low|high|max`）照旧。
+    宿主广播 `llm/models-updated`（目录重载）时，一并丢弃服务裁决并**重新校验**——上一版目录的
+    裁决不会盖住刷新后的目录。
+- **文档**：README 新增「模型目录守卫」小节、"会话事件读取"迁移说明、目录结构补齐；
+  CHANGELOG 本节记录两项迁移与回退语义。
+- **测试**：`pnpm test` 全绿（**308/308**，291 既有用例全部保留，新增 17 项：async 优先/回退/
+  抛错回退、async-only baseline、async probe 重投、服务裁决 false/true/无裁决、apply 后台校验
+  （可断言调用计数、不阻塞启动）、目录重载刷新、无 llm 服务与抛错服务）；`npx tsc -p tsconfig.json --noEmit` 与
+  `npx tsc -p tsconfig.test.json --noEmit` 均 exit 0。
+
 ## [0.4.1] - 2026-12-14
 
 ### 适配 DSH v0.3.0-rc.1（逐包解包对比 + 真机编译/测试）

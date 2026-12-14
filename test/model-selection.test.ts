@@ -158,3 +158,67 @@ test('dsh 0.2 sessions: restore watches the official snapshotEvents() accessor',
     assert.equal(m.hasOverride('a9'), false, 'override restored after turn/end via snapshotEvents')
     m.dispose()
 })
+
+// ---------------------------------------------------------------------------
+// dsh 0.3+ async accessor (readEvents) — the restore poller migrated to it
+// ---------------------------------------------------------------------------
+
+function makeAsyncAgent(id: string, backing: Array<{ seq?: number; type?: string }>) {
+    const model = new FakeModel(DEFAULT)
+    let snapshots = 0
+    const agent: HarnessAgent = {
+        id,
+        followup: () => undefined,
+        ctx: new Context(),
+        model: model as never,
+        options: { provider: DEFAULT.provider, model: DEFAULT.model, reasoningEffort: DEFAULT.reasoningEffort },
+        session: {
+            id: 's-' + id,
+            header: { cwd: '/tmp' },
+            readEvents: async () => backing,
+            snapshotEvents: () => { snapshots += 1; return backing },
+        },
+    }
+    return { agent, model, snapshots: () => snapshots }
+}
+
+test('dsh 0.3 sessions: restore reads events through the async readEvents() accessor', async () => {
+    const backing: Array<{ seq?: number; type?: string }> = [{ seq: 1, type: 'turn/start' }]
+    const { agent, model, snapshots } = makeAsyncAgent('a10', backing)
+    const m = new ModelSelectionManager({ restorePollMs: 10 })
+    m.override(agent, { model: 'deepseek-v4-flash' })
+    assert.equal(m.hasOverride('a10'), true)
+    backing.push({ seq: 2, type: 'turn/end' }) // previous turn closes: must NOT restore
+    await sleep(40)
+    assert.equal(m.hasOverride('a10'), true, 'override survives the PREVIOUS turn end')
+    backing.push({ seq: 3, type: 'turn/start' })
+    backing.push({ seq: 4, type: 'turn/end' })
+    await sleep(60)
+    assert.equal(m.hasOverride('a10'), false, 'override restored after the scored turn ends')
+    assert.deepEqual(model.last, DEFAULT)
+    assert.ok(snapshots() <= 1, `snapshotEvents is only the arm-time baseline fallback (calls=${snapshots()})`)
+    m.dispose()
+})
+
+test('dsh 0.3 sessions: an async-only host never classifies events that pre-date the override', async () => {
+    const backing: Array<{ seq?: number; type?: string }> = [{ seq: 1, type: 'turn/end' }]
+    const model = new FakeModel(DEFAULT)
+    const agent: HarnessAgent = {
+        id: 'a11',
+        followup: () => undefined,
+        ctx: new Context(),
+        model: model as never,
+        options: { provider: DEFAULT.provider, model: DEFAULT.model },
+        session: { id: 's-a11', header: { cwd: '/tmp' }, readEvents: async () => backing },
+    }
+    const m = new ModelSelectionManager({ restorePollMs: 10 })
+    m.override(agent, { model: 'deepseek-v4-flash' })
+    // the pre-existing turn/end at seq 1 is the baseline snapshot, not an outcome
+    await sleep(40)
+    assert.equal(m.hasOverride('a11'), true, 'a stale turn/end in the baseline never restores the model')
+    backing.push({ seq: 2, type: 'turn/start' })
+    backing.push({ seq: 3, type: 'turn/end' })
+    await sleep(60)
+    assert.equal(m.hasOverride('a11'), false, 'the scored turn end restores the host model')
+    m.dispose()
+})

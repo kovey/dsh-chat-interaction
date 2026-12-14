@@ -24,7 +24,12 @@ export interface RetryObservation {
     /** Provider-requested delay before the next attempt, in milliseconds. */
     retryAfterMs?: number;
 }
-export type OutcomeProbe = () => RetryObservation | null;
+/**
+ * Polled outcome probe. Synchronous probes keep working unchanged; a probe may
+ * also return a Promise (dsh 0.3+ reads the session log through the async
+ * `readEvents()` accessor — see `harness.createOutcomeProbe`).
+ */
+export type OutcomeProbe = () => RetryObservation | null | Promise<RetryObservation | null>;
 export interface RetryOptions {
     /** Total attempts including the first delivery. */
     maxAttempts?: number;
@@ -69,6 +74,8 @@ export declare class RetryGuard {
     private cycles;
     private poller;
     private armSeq;
+    /** True while one poll tick is awaiting its (possibly async) probe. */
+    private polling;
     constructor(opts: RetryOptions | undefined, deps: RetryDeps);
     private keyOf;
     private delayMs;
@@ -91,6 +98,18 @@ export declare class RetryGuard {
     resetAll(reason: string): void;
     private stopPoller;
     private ensurePoller;
+    /**
+     * Await one probe observation. A probe that throws (or a rejected promise)
+     * means "nothing known this round" — it must never stop the poller.
+     */
+    private readOutcome;
+    /**
+     * One poll tick. Async because the outcome probe may read the session log
+     * through dsh 0.3's `readEvents()`. `polling` keeps a slow probe from
+     * overlapping the next interval tick (which would double-count failures or
+     * schedule two redeliveries for one cycle).
+     */
+    private pollOnce;
     /** True when at least one cycle is armed. */
     get active(): boolean;
     dispose(): void;

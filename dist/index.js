@@ -37,10 +37,10 @@ export { CHAT_INTERACTION_API_VERSION, commandRegistryOf, containFilePath, creat
 export { ChannelLease } from './lease.js';
 // pending Q&A store
 export { PendingStore } from './pending.js';
-// session-event access adapter (dsh 0.1.5+ snapshotEvents / legacy events)
-export { hasSessionEvents, readSessionEvents } from './session-events.js';
+// session-event access adapter (dsh 0.3+ async readEvents / 0.1.5+ snapshotEvents / legacy events)
+export { hasSessionEvents, hasSyncSessionEvents, readSessionEvents, readSessionEventsAsync } from './session-events.js';
 // model catalog guard (never route to a non-existent model)
-export { ALLOWED_REASONING_EFFORTS, clearModelCatalogCache, clearModelWarnings, isModelAvailable, parseSettingsCatalog, readModelCatalog, reportDropped, sanitizeModelOverride, warnOnce, } from './model-catalog.js';
+export { ALLOWED_REASONING_EFFORTS, clearModelCatalogCache, clearModelWarnings, clearServiceVerdicts, isModelAvailable, parseSettingsCatalog, readModelCatalog, reportDropped, sanitizeModelOverride, serviceVerdict, serviceVerdictAnyProvider, setServiceVerdict, verifyModelsWithService, warnOnce, } from './model-catalog.js';
 // message scoring → model routing
 export { CompositeScorer, ModelScorer, RuleScorer, applyScoreConfig, createScorer, levelOf, normalizeScore, resolveScoringConfig, } from './scoring.js';
 // plugin autonomy router (commands / confirmations / casual chat)
