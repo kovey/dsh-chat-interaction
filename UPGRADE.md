@@ -44,7 +44,7 @@
 
 ```sh
 # 生产面（如 tui profile）：pin 到 tag，可复现
-dsh plugin --profile tui add github:kovey/dsh-chat-interaction#v0.4.0
+dsh plugin --profile tui add github:kovey/dsh-chat-interaction#v0.4.1
 
 # 测试面（如 nvim-tui profile）：跟 main
 dsh plugin --profile nvim-tui add github:kovey/dsh-chat-interaction
@@ -196,7 +196,7 @@ dsh plugin --profile <profile> revoke-version <package@version> --dsh-version <r
 | 0.1.7 / 0.1.8 | 0.1.5-rc.x / 0.1.7-rc.x（含 rc.2） | 适配 rc.2；v0.1.8 把 rc.2 显式写入 peer（**0.1.x 宿主的最后可用版本线**） |
 | **v0.3.3+** | **0.2.0-rc.x / 0.2.1-rc.x / 0.2.2-rc.1+** | 适配 0.2.2-rc.1：agent 自持模型选择（`agent.model.select`）、cordis 4.1.0、`llm/models-updated` 缓存失效 |
 | **v0.4.0** | **0.2.0-rc.x / 0.2.1-rc.x / 0.2.2-rc.1 ~ rc.4+** | 适配 0.2.2-rc.4（经 rc.3）：逐包 diff **零接口变化**，仅新增 `LLM_FAILURE_CODES.CONTENT_REFUSED`（非 `retryChoice`，不接入）；依赖基线升到 rc.4，**无需改代码** |
-| **下一版（未发布，> v0.4.0）** | **0.2.0-rc.x / 0.2.1-rc.x / 0.2.2-rc.1 ~ rc.4+ / 0.3.0-rc.1** | 适配 0.3.0-rc.1：四包锁步 + **cordis 4.2.0**；逐包 diff 后**产品代码 0 改动**；peer 追加 `^0.3.0-rc.1`；**宿主必须挂载根工具注册表 `dsh-tool-registry-native`**，否则工具不可见 |
+| **v0.4.1** | **0.2.0-rc.x / 0.2.1-rc.x / 0.2.2-rc.1 ~ rc.4+ / 0.3.0-rc.1** | 适配 0.3.0-rc.1：四包锁步 + **cordis 4.2.0**；逐包 diff 后**产品代码 0 改动**；peer 追加 `^0.3.0-rc.1`；**宿主必须挂载根工具注册表 `dsh-tool-registry-native`**，否则工具不可见 |
 | 0.1.6 | 0.1.5-rc.x / 0.1.7-rc.x | 同 0.1.5，且 `scripts/selfcheck.mjs` 随包分发（v0.1.5 的包里缺该脚本） |
 | 0.1.5 | 0.1.5-rc.x / 0.1.7-rc.x | IM 审批 P0–P3、审批契约修复（真的会放行）、HMR 信号处理器修复、模型目录守卫 |
 | 0.1.4 | 0.1.5-rc.x | 平台 SDK 随插件自动安装、工具输出 schema 对齐 |
