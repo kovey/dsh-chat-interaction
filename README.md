@@ -55,8 +55,8 @@
 # ① 从 GitHub 安装（推荐；构建产物已入库，装完即用，无需本地构建）
 dsh plugin --profile tui add github:kovey/dsh-chat-interaction
 
-#    需要可复现的固定版本时，pin 到 tag（当前最新 v0.4.1）：
-#    dsh plugin --profile tui add github:kovey/dsh-chat-interaction#v0.4.1
+#    需要可复现的固定版本时，pin 到 tag（当前最新 v0.4.2）：
+#    dsh plugin --profile tui add github:kovey/dsh-chat-interaction#v0.4.2
 ```
 
 ② 启用 bundle —— 编辑 `~/.dsh/profiles/tui/package.json`，把包名加进 `dsh.profile.bundles`：
@@ -360,7 +360,7 @@ tail -f ~/.dsh/chat-interaction-spool.jsonl      # 每条入站消息的 JSONL
 |---|---|
 | agent 没有 `feishu_*` 工具 | `bundles` 未加包名；会话未重启；（本地 link 安装时）忘了 `pnpm build` |
 | 安装时报 `ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED` | 装的是带构建脚本的 fork/旧版本：按提示把该包加进 profile 的 `pnpm-workspace.yaml` → `onlyBuiltDependencies`，或改用 link 安装 |
-| **宿主启动崩溃，报 `cannot get property "xxx" without inject`** | v0.1.0 的缺陷已修：cordis 的 ctx 只允许访问 `inject` 声明过的服务，旧版探测未知属性会抛错并带走整个 plugin tree。升级到 **≥ v0.1.1**（当前最新 v0.4.1）：`dsh plugin --profile <p> add github:kovey/dsh-chat-interaction#v0.4.1` |
+| **宿主启动崩溃，报 `cannot get property "xxx" without inject`** | v0.1.0 的缺陷已修：cordis 的 ctx 只允许访问 `inject` 声明过的服务，旧版探测未知属性会抛错并带走整个 plugin tree。升级到 **≥ v0.1.1**（当前最新 v0.4.2）：`dsh plugin --profile <p> add github:kovey/dsh-chat-interaction#v0.4.2` |
 | 插件装好了但什么都不做 | 日志里的 `channels: (none)`：还没配渠道。按上面「配置」一节给 `channels` 加 feishu / wecom / wecom_bot |
 | 说「连接飞书」后仍收不到消息 | 凭证缺失（`feishu_auth_state` 看 `listener_connected`）；日志里的 WS 报错；机器人未被拉进群 |
 | 企业微信回调校验失败 | `token`/`aesKey` 与后台不一致；URL 路径与 `callback.path` 不一致；签名报错在日志里 |
@@ -762,14 +762,14 @@ headless profile 的 `channels.<渠道>.role` 设为 `listener`（启动即连�
   或看日志里有没有 `tool registry root` 相关条目
 - **会话事件读取**：`snapshotEvents()` 在 0.3.0 被标 `@deprecated`（"Existing logic may remain
   unmigrated for now, but new calls are prohibited"），替代品是**异步** `readEvents()`。
-  **已迁移**（见 CHANGELOG `[未发布]`）：`session-events.ts` 的 `readSessionEventsAsync()` 优先
+  **已迁移**（见 CHANGELOG `[0.4.2]`）：`session-events.ts` 的 `readSessionEventsAsync()` 优先
   `await session.readEvents()`，重投守卫的 outcome probe 与打分回合的结束恢复都走它；
   旧宿主回退 `snapshotEvents()` / 旧 `events` 数组（`readEvents` 抛错也回退、绝不抛）。
   轮询器（RetryGuard / ModelSelectionManager）改为 async 且带 in-flight 防重入。
   只有一处仍**同步**读：arm 时固定 baseline（只记录 `lastSeq`，必须早于第一次轮询；
   仅 `readEvents`-only 宿主改为首次异步读时固定 baseline，已存在事件永不被当成本轮结果）
 - 实测命令：`npx tsc -p tsconfig.json --noEmit` / `npx tsc -p tsconfig.test.json --noEmit` 均 exit 0，
-  `pnpm test` 291/291（0.3.0-rc.1 验收时；异步迁移后的用例数见 CHANGELOG `[未发布]`）
+  `pnpm test` 291/291（0.3.0-rc.1 验收时；异步迁移后的用例数见 CHANGELOG `[0.4.2]`）
 
 **0.2.0-rc.2 → 0.2.1-rc.2（已核实）**：cordis 4.0.4 → **4.0.5**（导出零增删）；依赖树新增 10 个包、
 移除 6 个（`dsh-hooks-claude-code` / `dsh-hooks-codex` / `dsh-webhook` / `dsh-webhook-github` /

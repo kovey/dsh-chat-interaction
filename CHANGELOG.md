@@ -5,7 +5,7 @@
 
 > 安装：`dsh plugin --profile <profile> add github:kovey/dsh-chat-interaction#<tag>`
 
-## [未发布]
+## [0.4.2] - 2026-12-14
 
 ### 技术债迁移 —— 会话事件改异步 `readEvents()` + 模型目录改用宿主服务裁决
 
@@ -696,6 +696,7 @@
   `session.events → snapshotEvents()` 破坏性变化
 - 安装：`github:` 直装（构建产物入库，免构建）；自带 `cordis.patch.yml`
 
+[0.4.2]: https://github.com/kovey/dsh-chat-interaction/releases/tag/v0.4.2
 [0.4.1]: https://github.com/kovey/dsh-chat-interaction/releases/tag/v0.4.1
 [0.4.0]: https://github.com/kovey/dsh-chat-interaction/releases/tag/v0.4.0
 [0.3.10]: https://github.com/kovey/dsh-chat-interaction/releases/tag/v0.3.10
